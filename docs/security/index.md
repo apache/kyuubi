@@ -23,6 +23,7 @@ and encryption, etc.
 ```{toctree}
 :maxdepth: 2
 
+Threat model <threat-model>
 Authentication <authentication>
 Authorization <authorization/index>
 Session Configuration <session_configuration>
