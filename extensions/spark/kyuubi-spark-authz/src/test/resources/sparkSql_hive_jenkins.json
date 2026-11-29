@@ -688,7 +688,7 @@
         "type" : "select",
         "isAllowed" : true
       } ],
-      "users" : [ "bob", "perm_view_user", "user_column_only_row_filter" ],
+      "users" : [ "bob", "perm_view_user", "user_column_only_row_filter", "user_perm_view_only", "user_table_owner" ],
       "delegateAdmin" : false,
       "rowFilterInfo" : {
         "filterExpr" : "key<20"
@@ -839,7 +839,7 @@
         "type" : "select",
         "isAllowed" : true
       } ],
-      "users" : [ "bob" ],
+      "users" : [ "bob", "user_perm_view_only", "user_table_owner" ],
       "delegateAdmin" : true,
       "dataMaskInfo" : {
         "dataMaskType" : "MASK"

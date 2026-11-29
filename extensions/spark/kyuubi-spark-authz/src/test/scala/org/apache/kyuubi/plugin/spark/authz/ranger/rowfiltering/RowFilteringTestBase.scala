@@ -115,4 +115,17 @@ trait RowFilteringTestBase extends KyuubiFunSuite with SparkSessionProvider {
         Seq(Row(1)))
     }
   }
+
+  test("row filter applies when the user can only read the table through a view") {
+    val supported = doAs(
+      permViewUser,
+      Try(sql("CREATE OR REPLACE VIEW default.perm_view AS SELECT * FROM default.src")).isSuccess)
+    assume(supported, s"view support for '$format' has not been implemented yet")
+
+    withCleanTmpResources(Seq((s"default.perm_view", "view"))) {
+      // permViewOnlyUser has select on the view but not on the base table; the
+      // base table's row filter must still apply
+      checkAnswer(permViewOnlyUser, "SELECT key FROM default.perm_view", Seq(Row(1)))
+    }
+  }
 }

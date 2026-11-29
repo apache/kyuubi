@@ -127,7 +127,8 @@ object SparkRangerAdminPlugin {
     if (config.getBoolean(KEY_USE_USERGROUPS_FROM_USERSTORE, false)) {
       throw new IllegalArgumentException(
         s"$KEY_USE_USERGROUPS_FROM_USERSTORE is no longer supported. " +
-          "Use ranger.authz.default.use.rangerGroups=true instead.")
+          "In Ranger PDP mode, set ranger.authz.default.use.rangerGroups=true on the " +
+          "Ranger PDP server; in embedded mode, set it in ranger-spark-security.xml.")
     }
   }
 
@@ -332,15 +333,43 @@ object SparkRangerAdminPlugin {
       }
   }
 
+  private def authorizeSubResource(
+      req: AccessRequest,
+      parentResource: String,
+      subResource: String,
+      accessType: AccessType): RangerAuthzResult = {
+    val attributes = Option(req.resource.getOwnerUser)
+      .map(owner => java.util.Collections.singletonMap("OWNER", owner: AnyRef))
+      .orNull
+    val resourceInfo = new RangerResourceInfo(
+      parentResource,
+      java.util.Collections.singleton(subResource),
+      null,
+      attributes)
+    val access = new RangerAccessInfo(
+      resourceInfo,
+      req.opType.toString,
+      java.util.Collections.singleton(permissionOf(accessType)))
+    requireResult(
+      checkInitialized().authorize(new RangerAuthzRequest(userInfo(req), access, context())),
+      req)
+  }
+
   def getFilterExpr(req: AccessRequest): Option[String] = {
-    // Use any-access for the table-level request so Ranger evaluates policies on
-    // descendant resources, e.g. a column-only select grant. The row filter is
-    // still selected by the service definition's row-filter access type.
-    val filterReq = req.copy(accessType = USE)
-    val result = requireResult(checkInitialized().authorize(toAuthzRequest(filterReq)), req)
-    Option(result)
-      .flatMap { r =>
-        Option(r.getPermissions.get(permissionOf(filterReq.accessType)))
+    // Ranger clears the row filter from the top-level result when the access is
+    // denied, even if the result still carries the row filter of a sub-resource.
+    // The table is therefore authorized as a sub-resource of its database, which
+    // keeps the row filter for a user who can only read the table through a view
+    // or as its owner. The select permission is used because Ranger authorizes
+    // row filter policies for select, not for the any-access marker.
+    val (parentResource, tableSubResource) = req.resource.rowFilterResource
+    val result = authorizeSubResource(req, parentResource, tableSubResource, SELECT)
+    Option(result.getPermissions)
+      .flatMap { permissions =>
+        Option(permissions.get(permissionOf(SELECT)))
+      }
+      .flatMap { permission =>
+        Option(permission.getSubResourceResult(tableSubResource))
       }
       .map(_.getRowFilter)
       .filter(rf => rf != null && rf.getFilterExpr != null && rf.getFilterExpr.nonEmpty)
@@ -349,10 +378,17 @@ object SparkRangerAdminPlugin {
 
   def getMaskingExpr(req: AccessRequest): Option[String] = {
     val col = req.resource.getColumn
-    val result = requireResult(checkInitialized().authorize(toAuthzRequest(req)), req)
-    Option(result)
-      .flatMap { r =>
-        Option(r.getPermissions.get(permissionOf(req.accessType)))
+    // As for the row filter, the data mask is cleared from the top-level result
+    // when the access is denied, so the column is authorized as a sub-resource
+    // of its table to keep the mask for view-only users and table owners.
+    val (parentResource, columnSubResource) = req.resource.dataMaskResource(col)
+    val result = authorizeSubResource(req, parentResource, columnSubResource, SELECT)
+    Option(result.getPermissions)
+      .flatMap { permissions =>
+        Option(permissions.get(permissionOf(SELECT)))
+      }
+      .flatMap { permission =>
+        Option(permission.getSubResourceResult(columnSubResource))
       }
       .map(_.getDataMask)
       .filter(dm =>

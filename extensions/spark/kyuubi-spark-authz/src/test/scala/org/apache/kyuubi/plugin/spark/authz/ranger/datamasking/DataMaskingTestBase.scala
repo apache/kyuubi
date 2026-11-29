@@ -302,6 +302,22 @@ trait DataMaskingTestBase extends KyuubiFunSuite with SparkSessionProvider {
     }
   }
 
+  test("data mask applies when the user can only read the table through a view") {
+    val supported = doAs(
+      permViewUser,
+      Try(sql("CREATE OR REPLACE VIEW default.perm_view AS SELECT * FROM default.src")).isSuccess)
+    assume(supported, s"view support for '$format' has not been implemented yet")
+
+    withCleanTmpResources(Seq(("default.perm_view", "view"))) {
+      // permViewOnlyUser has select on the view but not on the base table; the
+      // base table's data mask on value2 must still apply
+      checkAnswer(
+        permViewOnlyUser,
+        "SELECT value2 FROM default.perm_view where key = 1",
+        Seq(Row("xxxxx")))
+    }
+  }
+
   test("KYUUBI #7576: data masking survives a UNION-ALL view nested over a masked view") {
     // A view-level MASK policy on perm_view_masked.value2, read through a view that UNION-ALLs
     // the masked view twice. The two references share output exprIds until DeduplicateRelations

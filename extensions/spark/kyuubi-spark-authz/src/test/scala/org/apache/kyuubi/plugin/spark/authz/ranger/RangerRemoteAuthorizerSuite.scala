@@ -163,6 +163,51 @@ class RangerRemoteAuthorizerSuite extends KyuubiFunSuite {
     assert(filterExpr.nonEmpty && filterExpr.get == "key<20")
   }
 
+  test("get filter expr when the table access is denied") {
+    // the user can only read the table through a permanent view
+    val req = tableReq(permViewOnlyUser, "default", "src", SELECT)
+    assert(!SparkRangerAdminPlugin.isAccessAllowed(req))
+    assert(SparkRangerAdminPlugin.getFilterExpr(req).contains("key<20"))
+  }
+
+  test("get mask expr when the table access is denied") {
+    // the user can only read the table through a permanent view
+    val maskedExpr = SparkRangerAdminPlugin.getMaskingExpr(
+      AccessRequest(
+        AccessResource(COLUMN, "default", "src", "value2"),
+        ugiOf(permViewOnlyUser),
+        OperationType.QUERY,
+        SELECT))
+    assert(maskedExpr.nonEmpty)
+  }
+
+  test("get filter expr and mask expr for a table owner") {
+    val owner = Some(tableOwnerUser)
+    val tableRequest = AccessRequest(
+      AccessResource(TABLE, "default", "src", null, owner = owner),
+      ugiOf(tableOwnerUser),
+      OperationType.QUERY,
+      SELECT)
+    // the owner is allowed even though the row filter and data mask lookups
+    // do not pass the owner attribute to Ranger
+    SparkRangerAdminPlugin.verify(Seq(tableRequest))
+    assert(SparkRangerAdminPlugin.getFilterExpr(
+      tableReq(tableOwnerUser, "default", "src", SELECT)).contains("key<20"))
+
+    val columnRequest = AccessRequest(
+      AccessResource(COLUMN, "default", "src", "value2", owner = owner),
+      ugiOf(tableOwnerUser),
+      OperationType.QUERY,
+      SELECT)
+    SparkRangerAdminPlugin.verify(Seq(columnRequest))
+    val columnLookupRequest = AccessRequest(
+      AccessResource(COLUMN, "default", "src", "value2"),
+      ugiOf(tableOwnerUser),
+      OperationType.QUERY,
+      SELECT)
+    assert(SparkRangerAdminPlugin.getMaskingExpr(columnLookupRequest).nonEmpty)
+  }
+
   test("get mask expr") {
     val maskedExpr = SparkRangerAdminPlugin.getMaskingExpr(
       AccessRequest(
@@ -179,6 +224,20 @@ class RangerRemoteAuthorizerSuite extends KyuubiFunSuite {
         OperationType.QUERY,
         SELECT))
     assert(showFirst4Expr.nonEmpty && showFirst4Expr.get.contains("regexp_replace"))
+  }
+
+  test("verify a table in the empty namespace") {
+    // e.g. jdbcns.root_tbl in a JDBCTableCatalog; the blank database matches
+    // the wildcard policies as it did on master
+    Seq(SELECT, CREATE, DROP).foreach { accessType =>
+      SparkRangerAdminPlugin.verify(Seq(tableReq(admin, "", "root_tbl", accessType)))
+      intercept[AccessControlException] {
+        SparkRangerAdminPlugin.verify(Seq(tableReq(someone, "", "root_tbl", accessType)))
+      }
+    }
+    // SHOW TABLES filters out tables for which the user has no access
+    assert(SparkRangerAdminPlugin.isAccessAllowed(tableReq(admin, "", "root_tbl", USE)))
+    assert(!SparkRangerAdminPlugin.isAccessAllowed(tableReq(someone, "", "root_tbl", USE)))
   }
 
   test("access allowed for any access type") {

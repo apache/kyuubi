@@ -254,7 +254,12 @@ class PolicyJsonFileGenerator extends KyuubiFunSuite {
       KRangerRowFilterPolicyItem(
         rowFilterInfo = KRangerPolicyItemRowFilterInfo(filterExpr = "key<20"),
         accesses = allowTypes(select),
-        users = List(bob, permViewUser, columnOnlyRowFilterUser))))
+        users = List(
+          bob,
+          permViewUser,
+          columnOnlyRowFilterUser,
+          permViewOnlyUser,
+          tableOwnerUser))))
 
   private val policyFilterForPermViewKeyLessThan20 = KRangerPolicy(
     name = "perm_view_key_less_than_20",
@@ -330,7 +335,7 @@ class PolicyJsonFileGenerator extends KyuubiFunSuite {
     dataMaskPolicyItems = List(
       KRangerDataMaskPolicyItem(
         dataMaskInfo = KRangerPolicyItemDataMaskInfo(dataMaskType = "MASK"),
-        users = List(bob),
+        users = List(bob, permViewOnlyUser, tableOwnerUser),
         accesses = allowTypes(select),
         delegateAdmin = true)))
 

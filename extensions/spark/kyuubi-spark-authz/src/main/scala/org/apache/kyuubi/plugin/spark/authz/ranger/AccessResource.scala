@@ -92,16 +92,20 @@ case class AccessResource private[ranger] (
         // An unqualified function reference (e.g. a built-in or temporary function) has no
         // database. The legacy plugin left the database blank, and blank values in the legacy
         // resource matched the wildcard values in policies, so keep the wildcard marker for
-        // the blank database. Blank names in other resource levels indicate a broken command
+        // the blank database. Blank table, column, and udf names indicate a broken command
         // extraction, which matched no policy in the legacy resource, so deny them.
-        val db = if (StringUtils.isBlank(database)) "*" else escapeRrnMetaChars(database)
+        val db = databaseAsRrn
         Seq(new RangerResourceInfo(
           s"udf:$db/${requireRrnComponent(udf, "udf")}",
           null,
           null,
           attributes))
       case COLUMN =>
-        val db = requireRrnComponent(database, "database")
+        // A blank database is the empty namespace of a multi-level catalog, e.g.
+        // "jdbcns.root_tbl" in a JDBCTableCatalog. A blank value in the legacy
+        // resource matched the wildcard values in policies, so map it to the
+        // wildcard marker as the view and function branches do.
+        val db = databaseAsRrn
         val tableName = requireRrnComponent(table, "table")
         columns match {
           case Seq() =>
@@ -120,8 +124,10 @@ case class AccessResource private[ranger] (
           case _ =>
             // Multiple columns are represented as a table parent with column
             // sub-resources, which is how Ranger models multi-column requests.
+            // Sub-resource values are resource values read by the authorizer, not
+            // RRN components, so they are passed verbatim without escaping.
             val subResources = columns
-              .map(column => s"column:${requireRrnComponent(column, "column")}")
+              .map(column => s"column:${requireSubResourceComponent(column, "column")}")
               .toSet.asJava
             Seq(new RangerResourceInfo(
               s"table:$db/$tableName",
@@ -148,20 +154,52 @@ case class AccessResource private[ranger] (
         // plugin left the database blank, and blank values in the legacy resource matched
         // the wildcard values in policies, so keep the wildcard marker for the blank
         // database, as the unqualified function reference case does.
-        val db = if (StringUtils.isBlank(database)) "*" else escapeRrnMetaChars(database)
+        val db = databaseAsRrn
         Seq(new RangerResourceInfo(
           s"table:$db/${requireRrnComponent(table, "table")}",
           null,
           null,
           attributes))
       case _ =>
+        val db = databaseAsRrn
         Seq(new RangerResourceInfo(
-          s"table:${requireRrnComponent(database, "database")}" +
-            s"/${requireRrnComponent(table, "table")}",
+          s"table:$db/${requireRrnComponent(table, "table")}",
           null,
           null,
           attributes))
     }
+  }
+
+  /**
+   * The database level of a resource name. A blank database is the empty namespace
+   * of a multi-level catalog, e.g. "jdbcns.root_tbl" in a JDBCTableCatalog; a blank
+   * value in the legacy resource matched the wildcard values in policies, so map it
+   * to the wildcard marker. Other blank resource levels are denied by
+   * [[requireRrnComponent]].
+   */
+  private def databaseAsRrn: String =
+    if (StringUtils.isBlank(database)) "*" else escapeRrnMetaChars(database)
+
+  /**
+   * The parent resource name and the sub-resource name for a table row filter
+   * lookup. Ranger clears the row filter from the top-level result when the
+   * access is denied, but keeps it on the sub-resource result, so the table is
+   * looked up as a sub-resource of its database.
+   */
+  private[ranger] def rowFilterResource: (String, String) = {
+    val tableSubResource = s"table:${requireSubResourceComponent(table, "table")}"
+    (s"database:$databaseAsRrn", tableSubResource)
+  }
+
+  /**
+   * The parent resource name and the sub-resource name for a column data mask
+   * lookup. Ranger clears the data mask from the top-level result when the access
+   * is denied, but keeps it on the sub-resource result, so the column is looked up
+   * as a sub-resource of its table.
+   */
+  private[ranger] def dataMaskResource(column: String): (String, String) = {
+    val parent = s"table:$databaseAsRrn/${requireRrnComponent(table, "table")}"
+    (parent, s"column:${requireSubResourceComponent(column, "column")}")
   }
 
   /**
@@ -183,7 +221,7 @@ case class AccessResource private[ranger] (
    * control exception for a blank name. The RRN parser rejects blank resource
    * values, and the legacy plugin had no value for a blank name, which matched
    * no policy, so the access is denied rather than being evaluated against the
-   * wildcard marker.
+   * wildcard marker. A blank database is handled by [[databaseAsRrn]] instead.
    */
   private def requireRrnComponent(value: String, name: String): String =
     if (StringUtils.isBlank(value)) {
@@ -191,6 +229,19 @@ case class AccessResource private[ranger] (
         s"Access denied: invalid [$objectType] resource, blank $name")
     } else {
       escapeRrnMetaChars(value)
+    }
+
+  /**
+   * Returns the value of a sub-resource, throwing an access control exception for
+   * a blank name. Sub-resource values are read verbatim by the authorizer, so they
+   * must not be RRN-escaped.
+   */
+  private def requireSubResourceComponent(value: String, name: String): String =
+    if (StringUtils.isBlank(value)) {
+      throw new AccessControlException(
+        s"Access denied: invalid [$objectType] resource, blank $name")
+    } else {
+      value
     }
 }
 

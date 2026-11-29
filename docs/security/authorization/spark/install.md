@@ -87,6 +87,17 @@ The PDP client supports authentication and encryption settings, configured with
 [Ranger client libraries](https://cwiki.apache.org/confluence/display/RANGER/Ranger+Client+Libraries)
 for the full list.
 
+Configure the Ranger PDP server in `ranger-pdp-site.xml` as well:
+
+- `ranger.pdp.service.<service>.delegation.users` must list the authenticated caller
+  (or callers) that the plugin uses. The plugin sends authorization requests on behalf
+  of the session user, and the PDP rejects requests from a caller that is not listed
+  with `403 <caller> is not authorized`.
+- `ranger.authz.default.use.rangerGroups=true` if user groups are resolved from the
+  Ranger UserStore. In Ranger PDP mode, the plugin does not read this setting from
+  `ranger-spark-security.xml`: the PDP server resolves the groups. Without it, the
+  groups come from the UGI and group-scoped policies may silently stop matching.
+
 #### Embedded mode
 
 The shaded jar does not bundle the embedded authorizer. Add

@@ -106,8 +106,9 @@ class AccessResourceSuite extends KyuubiFunSuite {
 
     val columns = AccessResource.forColumns("d", "t", Seq("c1", "c/2")).toResourceInfos.head
     assert(columns.getName === "table:d/t")
-    assert(columns.getSubResources.asScala.toSeq.sorted ===
-      Seq("column:c1", "column:c\\/2"))
+    // sub-resource values are read verbatim, so they are not RRN-escaped
+    assert(columns.getSubResources.asScala.toSet ===
+      Set("column:c1", "column:c/2"))
 
     assert(AccessResource(
       FUNCTION,
@@ -156,12 +157,31 @@ class AccessResourceSuite extends KyuubiFunSuite {
 
   test("deny blank resource names") {
     intercept[AccessControlException](AccessResource(DATABASE, null, null, null).toResourceInfos)
-    intercept[AccessControlException](AccessResource(TABLE, null, "t", null).toResourceInfos)
     intercept[AccessControlException](AccessResource(TABLE, "d", " ", null).toResourceInfos)
-    intercept[AccessControlException](AccessResource(COLUMN, null, "t", "c").toResourceInfos)
     intercept[AccessControlException](AccessResource(COLUMN, "d", null, "c").toResourceInfos)
     intercept[AccessControlException](AccessResource(FUNCTION, "d", null, null).toResourceInfos)
     intercept[AccessControlException](AccessResource(URI, null, null, null).toResourceInfos)
+  }
+
+  test("blank table and column database is checked against any database") {
+    // the empty namespace of a multi-level catalog, e.g. jdbcns.root_tbl
+    assert(AccessResource(TABLE, "", "root_tbl", null).toResourceInfos.head.getName ===
+      "table:*/root_tbl")
+    assert(AccessResource(TABLE, null, "root_tbl", null).toResourceInfos.head.getName ===
+      "table:*/root_tbl")
+    assert(AccessResource(COLUMN, "", "root_tbl", "c").toResourceInfos.head.getName ===
+      "column:*/root_tbl/c")
+    assert(AccessResource(COLUMN, null, "root_tbl", "c").toResourceInfos.head.getName ===
+      "column:*/root_tbl/c")
+  }
+
+  test("look up row filters and data masks through sub-resources") {
+    val table = AccessResource(TABLE, "my/db", "t/1", null)
+    assert(table.rowFilterResource === (("database:my\\/db", "table:t/1")))
+
+    val column = AccessResource(COLUMN, "my/db", "t/1", "c/2")
+    assert(column.dataMaskResource("c/2") ===
+      (("table:my\\/db/t\\/1", "column:c/2")))
   }
 
   test("blank function database is checked against any database") {

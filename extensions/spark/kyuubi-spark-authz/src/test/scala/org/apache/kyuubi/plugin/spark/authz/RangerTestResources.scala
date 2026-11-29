@@ -31,6 +31,7 @@ object RangerTestUsers {
   val table2OnlyUser = "user_table2_only"
   val table1OnlyUserForNs = "user_table1_only_for_ns"
   val columnOnlyRowFilterUser = "user_column_only_row_filter"
+  val tableOwnerUser = "user_table_owner"
   val urlDenyUser = "user_url_deny"
   val urlExactPathUser = "user_url_exact_path"
 

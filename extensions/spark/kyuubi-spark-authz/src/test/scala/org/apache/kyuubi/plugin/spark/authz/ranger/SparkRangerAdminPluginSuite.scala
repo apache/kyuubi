@@ -19,6 +19,8 @@ package org.apache.kyuubi.plugin.spark.authz.ranger
 
 import java.util.Properties
 
+import scala.collection.JavaConverters._
+
 import org.apache.hadoop.security.UserGroupInformation
 import org.apache.ranger.authz.api.RangerAuthorizer
 import org.apache.ranger.authz.model.{RangerAuthzRequest, RangerAuthzResult, RangerMultiAuthzRequest, RangerMultiAuthzResult, RangerResourcePermissions, RangerResourcePermissionsRequest}
@@ -42,6 +44,25 @@ class NoResultAuthorizer(properties: Properties) extends RangerAuthorizer(proper
 }
 
 /**
+ * Adds the given data mask to the permission result of every sub-resource in the
+ * request, as the Ranger authorizer does for a column request.
+ */
+private object SubResourceMask {
+  def add(
+      request: RangerAuthzRequest,
+      permission: RangerAuthzResult.PermissionResult,
+      dataMask: RangerAuthzResult.DataMaskResult): Unit = {
+    Option(request.getAccess.getResource.getSubResources).toSeq
+      .flatMap(_.asScala)
+      .foreach { name =>
+        permission.addSubResourceResult(
+          name,
+          new RangerAuthzResult.ResultInfo(null, dataMask, null, null))
+      }
+  }
+}
+
+/**
  * An authorizer that returns a NOT_DETERMINED result with an unknown mask type
  * and no masked value, to verify that masking fails closed.
  */
@@ -52,7 +73,7 @@ class UnknownMaskAuthorizer(properties: Properties) extends RangerAuthorizer(pro
     val dataMask = new RangerAuthzResult.DataMaskResult()
     dataMask.setMaskType("MASK_WITHOUT_VALUE")
     val permission = new RangerAuthzResult.PermissionResult("select")
-    permission.setDataMask(dataMask)
+    SubResourceMask.add(request, permission, dataMask)
     val result = new RangerAuthzResult("request", RangerAuthzResult.AccessDecision.NOT_DETERMINED)
     result.setPermissions(java.util.Collections.singletonMap("select", permission))
     result
@@ -73,7 +94,7 @@ class MaskNoneAuthorizer(properties: Properties) extends RangerAuthorizer(proper
     val dataMask = new RangerAuthzResult.DataMaskResult()
     dataMask.setMaskType("MASK_NONE")
     val permission = new RangerAuthzResult.PermissionResult("select")
-    permission.setDataMask(dataMask)
+    SubResourceMask.add(request, permission, dataMask)
     val result = new RangerAuthzResult("request", RangerAuthzResult.AccessDecision.ALLOW)
     result.setPermissions(java.util.Collections.singletonMap("select", permission))
     result
@@ -152,6 +173,50 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
   test("get row filter with a column-only grant") {
     val req = tableSelectRequest(columnOnlyRowFilterUser, defaultDb, "src")
     assert(getFilterExpr(req).contains("key<20"))
+  }
+
+  test("get row filter when the table access is denied") {
+    // the user can only read the table through a permanent view
+    val req = tableSelectRequest(permViewOnlyUser, defaultDb, "src")
+    assert(!isAccessAllowed(req))
+    assert(getFilterExpr(req).contains("key<20"))
+  }
+
+  test("get data masker when the table access is denied") {
+    // the user can only read the table through a permanent view
+    val req = AccessRequest(
+      AccessResource(ObjectType.COLUMN, defaultDb, "src", "value2"),
+      UserGroupInformation.createRemoteUser(permViewOnlyUser),
+      OperationType.QUERY,
+      AccessType.SELECT)
+    assert(!isAccessAllowed(req))
+    assert(getMaskingExpr(req).nonEmpty)
+  }
+
+  test("get row filter and data masker for a table owner") {
+    val owner = Some(tableOwnerUser)
+    val tableReq = AccessRequest(
+      AccessResource(ObjectType.TABLE, defaultDb, "src", null, owner = owner),
+      UserGroupInformation.createRemoteUser(tableOwnerUser),
+      OperationType.QUERY,
+      AccessType.SELECT)
+    // the owner is allowed even though the row filter and data mask lookups
+    // do not pass the owner attribute to Ranger
+    verify(Seq(tableReq))
+    assert(getFilterExpr(tableSelectRequest(tableOwnerUser, defaultDb, "src")).contains("key<20"))
+
+    val columnReq = AccessRequest(
+      AccessResource(ObjectType.COLUMN, defaultDb, "src", "value2", owner = owner),
+      UserGroupInformation.createRemoteUser(tableOwnerUser),
+      OperationType.QUERY,
+      AccessType.SELECT)
+    verify(Seq(columnReq))
+    val columnLookupReq = AccessRequest(
+      AccessResource(ObjectType.COLUMN, defaultDb, "src", "value2"),
+      UserGroupInformation.createRemoteUser(tableOwnerUser),
+      OperationType.QUERY,
+      AccessType.SELECT)
+    assert(getMaskingExpr(columnLookupReq).nonEmpty)
   }
 
   test("MASK_NONE leaves the column unmasked") {
