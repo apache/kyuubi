@@ -280,8 +280,10 @@ abstract class BatchesResourceSuiteBase extends KyuubiFunSuite
 
     val sessionManager = fe.be.sessionManager.asInstanceOf[KyuubiSessionManager]
     eventually(timeout(10.seconds)) {
+      assert(sessionManager.getBatchSession(SessionHandle.fromUUID(batch.getId)).isDefined)
       val metadata = sessionManager.getBatchMetadata(batch.getId)
       assert(metadata.isDefined)
+      assert(metadata.get.clusterManager.isDefined)
       assert(metadata.get.requestConf.get("spark.master").contains("local"))
       assert(!metadata.get.requestConf.contains(nullConfigKey))
       assert(!metadata.get.requestConf.contains(PROXY_USER.key))
@@ -317,22 +319,14 @@ abstract class BatchesResourceSuiteBase extends KyuubiFunSuite
       val sessionManager = fe.be.sessionManager.asInstanceOf[KyuubiSessionManager]
       val expectedPrefix = extraResourceFile.getName.stripSuffix(".txt")
       eventually(timeout(10.seconds)) {
+        assert(sessionManager.getBatchSession(SessionHandle.fromUUID(batch.getId)).isDefined)
         val metadata = sessionManager.getBatchMetadata(batch.getId)
         assert(metadata.isDefined)
+        assert(metadata.get.clusterManager.isDefined)
         assert(!metadata.get.requestConf.contains(nullConfigKey))
         assert(metadata.get.requestConf.get("spark.files").exists { path =>
           path.contains(expectedPrefix) && path.endsWith(".txt")
         })
-      }
-
-      eventually(timeout(10.seconds), interval(200.millis)) {
-        val resp = webTarget.path(s"api/v1/batches/${batch.getId}")
-          .request(MediaType.APPLICATION_JSON_TYPE)
-          .header(AUTHORIZATION_HEADER, basicAuthorizationHeader("anonymous"))
-          .get()
-        val batchState = resp.readEntity(classOf[Batch]).getState
-        assert(batchState === "PENDING" || batchState === "RUNNING" ||
-          BatchUtils.isTerminalState(batchState))
       }
 
       webTarget.path(s"api/v1/batches/${batch.getId}")
