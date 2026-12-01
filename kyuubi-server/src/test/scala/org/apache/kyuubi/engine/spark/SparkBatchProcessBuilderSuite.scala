@@ -79,6 +79,93 @@ class SparkBatchProcessBuilderSuite extends KyuubiFunSuite {
     builder2.validateConf() // should not throw, yarn client is out of this check's scope
   }
 
+  // `spark.master` is absent from the conf and completed from the in-cluster Kubernetes
+  // environment only while the submit command is built, so the environment is injected here.
+  private class EnvAwareBatchProcessBuilder(conf: KyuubiConf, env: Map[String, String])
+    extends SparkBatchProcessBuilder(
+      "kyuubi",
+      conf,
+      UUID.randomUUID().toString,
+      "test",
+      Some("test"),
+      "test",
+      Map.empty,
+      Seq.empty,
+      None) {
+    override private[spark] def kubernetesEnv: Map[String, String] = env
+
+    def completeMaster(target: KyuubiConf): Unit = completeMasterUrl(target)
+  }
+
+  private def newBuilderWithEnv(
+      conf: KyuubiConf,
+      env: Map[String, String]): EnvAwareBatchProcessBuilder = {
+    new EnvAwareBatchProcessBuilder(conf, env)
+  }
+
+  private val inClusterEnv = Map(
+    "KUBERNETES_SERVICE_HOST" -> "kubernetes.default.svc",
+    "KUBERNETES_SERVICE_PORT" -> "443")
+
+  test("SPARK-BATCH-K8S: reject auto-detected k8s master when deployMode is unset") {
+    val builder = newBuilderWithEnv(KyuubiConf(false), inClusterEnv)
+    val e = intercept[KyuubiException](builder.validateConf())
+    assert(e.getMessage.contains("spark.submit.deployMode=cluster"))
+    assert(e.getMessage.contains("spark.master=k8s://https://kubernetes.default.svc:443"))
+  }
+
+  test("SPARK-BATCH-K8S: reject auto-detected k8s master when deployMode is client") {
+    val conf = KyuubiConf(false)
+    conf.set("spark.submit.deployMode", "client")
+    val builder = newBuilderWithEnv(conf, inClusterEnv)
+    val e = intercept[KyuubiException](builder.validateConf())
+    assert(e.getMessage.contains("spark.submit.deployMode=cluster"))
+  }
+
+  test("SPARK-BATCH-K8S: allow auto-detected k8s master when deployMode is cluster") {
+    val conf = KyuubiConf(false)
+    conf.set("spark.submit.deployMode", "cluster")
+    val builder = newBuilderWithEnv(conf, inClusterEnv)
+    builder.validateConf() // should not throw
+  }
+
+  test("SPARK-BATCH-K8S: do not reject when neither spark.master nor k8s env is available") {
+    val builder = newBuilderWithEnv(KyuubiConf(false), Map.empty)
+    builder.validateConf() // should not throw, nothing indicates a k8s submission
+  }
+
+  test("SPARK-BATCH-K8S: a configured spark.master takes precedence over the k8s env") {
+    val conf = KyuubiConf(false)
+    conf.set("spark.master", "yarn")
+    val builder = newBuilderWithEnv(conf, inClusterEnv)
+    builder.validateConf() // should not throw, the environment must not override the master
+  }
+
+  test("the k8s master is detected only when both service host and port are defined") {
+    val conf = KyuubiConf(false)
+    assert(newBuilderWithEnv(conf, inClusterEnv).kubernetesMasterUrlFromEnv() ===
+      Some("k8s://https://kubernetes.default.svc:443"))
+    assert(newBuilderWithEnv(conf, Map("KUBERNETES_SERVICE_HOST" -> "h"))
+      .kubernetesMasterUrlFromEnv().isEmpty)
+    assert(newBuilderWithEnv(conf, Map("KUBERNETES_SERVICE_PORT" -> "443"))
+      .kubernetesMasterUrlFromEnv().isEmpty)
+    assert(newBuilderWithEnv(conf, Map.empty).kubernetesMasterUrlFromEnv().isEmpty)
+  }
+
+  test("spark.master is completed from the k8s env only when it is not configured") {
+    val absent = new KyuubiConf(false)
+    val builder = newBuilderWithEnv(KyuubiConf(false), inClusterEnv)
+    builder.completeMaster(absent)
+    assert(absent.getOption("spark.master") === Some("k8s://https://kubernetes.default.svc:443"))
+
+    val configured = KyuubiConf(false)
+    configured.set("spark.master", "yarn")
+    val builder2 = newBuilderWithEnv(configured, inClusterEnv)
+    val target = new KyuubiConf(false)
+    builder2.completeMaster(target)
+    assert(target.getOption("spark.master").isEmpty)
+  }
+
   test("spark batch conf should be converted with `spark.` prefix") {
     val builder = new SparkBatchProcessBuilder(
       "kyuubi",

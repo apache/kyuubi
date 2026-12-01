@@ -94,21 +94,28 @@ class SparkBatchProcessBuilder(
    * or left unset and thus defaulting to Spark's own `client` default), Spark runs the
    * driver as a subprocess of the Kyuubi server itself instead of creating a separate
    * pod. In that case Kyuubi's tracking mechanism can never find the expected pod, and
-   * users see confusing failures (e.g. "No pod was found named ...") that give no hint
-   * about the actual root cause, while the batch driver also loses resource isolation
-   * from the Kyuubi server process.
+   * users see confusing failures that give no hint about the actual root cause, while
+   * the batch driver also loses resource isolation from the Kyuubi server process.
+   *
+   * `spark.master` is also taken from the in-cluster Kubernetes environment when it is not
+   * configured, see `completeMasterUrl`, which only runs while the submit command is built,
+   * after this validation. The same fallback is applied here so that such submissions are
+   * validated as well.
    *
    * Fail fast with a clear, actionable error instead of silently attempting an
    * unsupported submission mode.
    */
   override def validateConf(): Unit = {
     super.validateConf()
-    val isK8sMaster = clusterManager().exists(_.toLowerCase(Locale.ROOT).startsWith("k8s"))
-    if (isK8sMaster && !isClusterMode()) {
+    val effectiveMaster = clusterManager().orElse(kubernetesMasterUrlFromEnv())
+    val isK8sMaster = effectiveMaster.exists(_.toLowerCase(Locale.ROOT).startsWith("k8s"))
+    // `isClusterMode` is not used here as it is always false without a configured master
+    val isClusterDeployMode = deployMode().exists(_.equalsIgnoreCase("cluster"))
+    if (isK8sMaster && !isClusterDeployMode) {
       throw new KyuubiException(
         s"Batch job submission on Kubernetes requires " +
           s"$DEPLOY_MODE_KEY=cluster, but got " +
-          s"$MASTER_KEY=${clusterManager().getOrElse("")}, " +
+          s"$MASTER_KEY=${effectiveMaster.getOrElse("")}, " +
           s"$DEPLOY_MODE_KEY=${deployMode().getOrElse("<unset, defaults to client>")}. " +
           "In client mode, Kyuubi cannot create or track a dedicated driver pod for " +
           "this batch, so status monitoring, log retrieval and kill operations would " +
