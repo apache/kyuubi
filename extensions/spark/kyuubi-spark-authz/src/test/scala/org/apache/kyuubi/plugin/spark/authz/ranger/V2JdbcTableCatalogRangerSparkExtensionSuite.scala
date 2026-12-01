@@ -20,6 +20,8 @@ import java.sql.DriverManager
 
 import scala.util.Try
 
+import org.apache.spark.sql.Row
+
 // scalastyle:off
 import org.apache.kyuubi.plugin.spark.authz.AccessControlException
 import org.apache.kyuubi.plugin.spark.authz.RangerTestNamespace._
@@ -316,5 +318,23 @@ class V2JdbcTableCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSu
     assert(e3.getMessage.contains(s"does not have [alter] privilege" +
       s" on [$namespace1/$table1]"))
 
+  }
+
+  test("tables in the empty namespace are checked against any database") {
+    val tableName = "empty_ns_table"
+    val table = s"$catalogV2.$tableName"
+    withCleanTmpResources(Seq((table, "table"))) {
+      doAs(admin, sql(s"CREATE TABLE $table (id int, name string)"))
+      doAs(admin, sql(s"INSERT INTO $table VALUES (1, 'a')"))
+      checkAnswer(admin, s"SELECT * FROM $table", Seq(Row(1, "a")))
+      doAs(
+        admin,
+        assert(sql(s"SHOW TABLES IN $catalogV2").collect().map(_.getString(1))
+          .contains(tableName)))
+      doAs(someone, assert(sql(s"SHOW TABLES IN $catalogV2").collect().isEmpty))
+      val e = intercept[AccessControlException](
+        doAs(someone, sql(s"SELECT id FROM $table").explain()))
+      assert(e.getMessage.contains(s"does not have [select] privilege on [$tableName/id]"))
+    }
   }
 }

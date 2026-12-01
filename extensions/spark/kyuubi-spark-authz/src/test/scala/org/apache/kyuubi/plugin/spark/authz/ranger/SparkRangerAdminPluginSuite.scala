@@ -17,12 +17,17 @@
 
 package org.apache.kyuubi.plugin.spark.authz.ranger
 
+import java.net.URLClassLoader
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.Properties
+import java.util.concurrent.ConcurrentLinkedQueue
 
 import scala.collection.JavaConverters._
 
 import org.apache.hadoop.security.UserGroupInformation
 import org.apache.ranger.authz.api.RangerAuthorizer
+import org.apache.ranger.authz.embedded.RangerEmbeddedAuthorizer
 import org.apache.ranger.authz.model.{RangerAuthzRequest, RangerAuthzResult, RangerMultiAuthzRequest, RangerMultiAuthzResult, RangerResourcePermissions, RangerResourcePermissionsRequest}
 
 import org.apache.kyuubi.KyuubiFunSuite
@@ -38,6 +43,88 @@ class NoResultAuthorizer(properties: Properties) extends RangerAuthorizer(proper
   override def init(): Unit = ()
   override def close(): Unit = {}
   override def authorize(request: RangerAuthzRequest): RangerAuthzResult = null
+  override def authorize(request: RangerMultiAuthzRequest): RangerMultiAuthzResult = null
+  override def getResourcePermissions(
+      request: RangerResourcePermissionsRequest): RangerResourcePermissions = null
+}
+
+/**
+ * An authorizer that returns a non-null result without sub-resource results.
+ */
+class NoSubResourceResultAuthorizer(properties: Properties) extends RangerAuthorizer(properties) {
+  override def init(): Unit = ()
+  override def close(): Unit = {}
+  override def authorize(request: RangerAuthzRequest): RangerAuthzResult =
+    new RangerAuthzResult("request", RangerAuthzResult.AccessDecision.DENY)
+  override def authorize(request: RangerMultiAuthzRequest): RangerMultiAuthzResult = null
+  override def getResourcePermissions(
+      request: RangerResourcePermissionsRequest): RangerResourcePermissions = null
+}
+
+/**
+ * An authorizer that returns no result for a uri with a trailing slash, and allows
+ * every other request.
+ */
+class TrailingSlashNoResultAuthorizer(properties: Properties)
+  extends RangerAuthorizer(properties) {
+  override def init(): Unit = ()
+  override def close(): Unit = {}
+  override def authorize(request: RangerAuthzRequest): RangerAuthzResult =
+    if (request.getAccess.getResource.getName.endsWith("/")) {
+      null
+    } else {
+      new RangerAuthzResult("request", RangerAuthzResult.AccessDecision.ALLOW)
+    }
+  override def authorize(request: RangerMultiAuthzRequest): RangerMultiAuthzResult = null
+  override def getResourcePermissions(
+      request: RangerResourcePermissionsRequest): RangerResourcePermissions = null
+}
+
+/**
+ * An embedded authorizer wrapper that records every single-request authorization
+ * call so tests can verify call batching and deduplication.
+ */
+object RecordingEmbeddedAuthorizer {
+  val requests = new ConcurrentLinkedQueue[RangerAuthzRequest]()
+}
+
+class RecordingEmbeddedAuthorizer(properties: Properties) extends RangerAuthorizer(properties) {
+  private val delegate = new RangerEmbeddedAuthorizer(properties)
+  override def init(): Unit = delegate.init()
+  override def close(): Unit = delegate.close()
+  override def authorize(request: RangerAuthzRequest): RangerAuthzResult = {
+    RecordingEmbeddedAuthorizer.requests.add(request)
+    delegate.authorize(request)
+  }
+  override def authorize(request: RangerMultiAuthzRequest): RangerMultiAuthzResult =
+    delegate.authorize(request)
+  override def getResourcePermissions(
+      request: RangerResourcePermissionsRequest): RangerResourcePermissions =
+    delegate.getResourcePermissions(request)
+}
+
+/**
+ * An authorizer that omits the last requested sub-resource from the response,
+ * to verify batched lookups fail closed on partial sub-resource results.
+ */
+class PartialSubResourceResultAuthorizer(properties: Properties)
+  extends RangerAuthorizer(properties) {
+  override def init(): Unit = ()
+  override def close(): Unit = {}
+  override def authorize(request: RangerAuthzRequest): RangerAuthzResult = {
+    val permission = new RangerAuthzResult.PermissionResult("select")
+    Option(request.getAccess.getResource.getSubResources).toSeq
+      .flatMap(_.asScala)
+      .dropRight(1)
+      .foreach { name =>
+        permission.addSubResourceResult(
+          name,
+          new RangerAuthzResult.ResultInfo(null, null, null, null))
+      }
+    val result = new RangerAuthzResult("request", RangerAuthzResult.AccessDecision.ALLOW)
+    result.setPermissions(java.util.Collections.singletonMap("select", permission))
+    result
+  }
   override def authorize(request: RangerMultiAuthzRequest): RangerMultiAuthzResult = null
   override def getResourcePermissions(
       request: RangerResourcePermissionsRequest): RangerResourcePermissions = null
@@ -170,6 +257,36 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
     }
   }
 
+  test("get data maskers for multiple columns in a single authorizer call") {
+    SparkRangerAdminPlugin.initialize()
+    val props = new Properties
+    SparkRangerAdminPlugin.config.iterator.asScala
+      .filter(e => e.getKey.startsWith("ranger.") || e.getKey.startsWith("xasecure."))
+      .foreach(e => props.put(e.getKey, e.getValue))
+    props.setProperty("ranger.authorizer.impl.class", classOf[RecordingEmbeddedAuthorizer].getName)
+    withAuthorizer(props) {
+      RecordingEmbeddedAuthorizer.requests.clear()
+      val req = AccessRequest(
+        AccessResource.forColumns(
+          defaultDb,
+          "src",
+          Seq("key", "value1", "value2", "value3", "value4", "value5")),
+        UserGroupInformation.createRemoteUser(bob),
+        OperationType.QUERY,
+        AccessType.SELECT)
+      val maskExprs = getMaskingExprs(req)
+      assert(RecordingEmbeddedAuthorizer.requests.size() === 1)
+      assert(!maskExprs.contains("key"))
+      assert(maskExprs("value1") === "md5(cast(value1 as string))")
+      assert(maskExprs("value2").startsWith("regexp_replace("))
+      assert(maskExprs("value3").contains("regexp_replace"))
+      assert(maskExprs("value4") === "date_trunc('YEAR', value4)")
+      assert(maskExprs("value5").startsWith("concat("))
+      // the single column lookup rejects a request for multiple columns
+      intercept[AccessControlException](getMaskingExpr(req))
+    }
+  }
+
   test("get row filter with a column-only grant") {
     val req = tableSelectRequest(columnOnlyRowFilterUser, defaultDb, "src")
     assert(getFilterExpr(req).contains("key<20"))
@@ -262,6 +379,25 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
     }
   }
 
+  test("fail fast when the Ranger service name is missing") {
+    SparkRangerAdminPlugin.initialize()
+    val config = SparkRangerAdminPlugin.config
+    val serviceName = config.get("ranger.plugin.spark.service.name")
+    config.unset("ranger.plugin.spark.service.name")
+    try {
+      SparkRangerAdminPlugin.reset()
+      val e = intercept[IllegalArgumentException] {
+        SparkRangerAdminPlugin.initialize()
+      }
+      assert(e.getMessage ===
+        "ranger.plugin.spark.service.name must be configured in ranger-spark-security.xml")
+    } finally {
+      config.set("ranger.plugin.spark.service.name", serviceName)
+      SparkRangerAdminPlugin.reset()
+      SparkRangerAdminPlugin.initialize()
+    }
+  }
+
   test("deny accesses when the authorizer returns no result") {
     val properties = new Properties
     properties.setProperty("ranger.authorizer.impl.class", classOf[NoResultAuthorizer].getName)
@@ -293,6 +429,106 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
         config.unset("ranger.plugin.spark.authorize.in.single.call")
       }
     }
+  }
+
+  test("deny row filter and data mask lookups without a result or sub-resource result") {
+    Seq(classOf[NoResultAuthorizer], classOf[NoSubResourceResultAuthorizer]).foreach { cls =>
+      val properties = new Properties
+      properties.setProperty("ranger.authorizer.impl.class", cls.getName)
+      withAuthorizer(properties) {
+        val ugi = UserGroupInformation.createRemoteUser(bob)
+        val column = AccessResource(ObjectType.COLUMN, defaultDb, "src", "value1")
+        val e1 = intercept[AccessControlException] {
+          getFilterExpr(tableSelectRequest(bob, defaultDb, "src"))
+        }
+        assert(e1.getMessage.contains(s"no authorization result for user [$bob], " +
+          s"resource [$defaultDb/src]"))
+        val e2 = intercept[AccessControlException] {
+          getMaskingExpr(AccessRequest(column, ugi, OperationType.QUERY, AccessType.SELECT))
+        }
+        assert(e2.getMessage.contains(s"no authorization result for user [$bob], " +
+          s"resource [$defaultDb/src/value1]"))
+        val columns = AccessResource.forColumns(defaultDb, "src", Seq("value1", "value2"))
+        val e3 = intercept[AccessControlException] {
+          getMaskingExprs(AccessRequest(columns, ugi, OperationType.QUERY, AccessType.SELECT))
+        }
+        assert(e3.getMessage.contains(s"no authorization result for user [$bob]"))
+      }
+    }
+
+    val partialProps = new Properties
+    partialProps.setProperty(
+      "ranger.authorizer.impl.class",
+      classOf[PartialSubResourceResultAuthorizer].getName)
+    withAuthorizer(partialProps) {
+      val ugi = UserGroupInformation.createRemoteUser(bob)
+      val columns = AccessResource.forColumns(defaultDb, "src", Seq("value1", "value2"))
+      val e = intercept[AccessControlException] {
+        getMaskingExprs(AccessRequest(columns, ugi, OperationType.QUERY, AccessType.SELECT))
+      }
+      assert(e.getMessage.contains(s"no authorization result for user [$bob]"))
+    }
+  }
+
+  test("Ranger configuration resources are read from the plugin class loader") {
+    SparkRangerAdminPlugin.initialize()
+    val config = SparkRangerAdminPlugin.config
+    assert(config.get("xasecure.policymgr.clientssl.truststore") === "/tmp/test-truststore.jks")
+    // ranger-spark-security.xml takes precedence over the other resources
+    assert(config.get("ranger.plugin.spark.test.config.source") === "ranger-spark-security.xml")
+
+    // a resource on the thread context class loader, e.g. in a user jar, is not read
+    val userConfDir = Files.createTempDirectory("ranger-user-conf-")
+    val userAuditXml = userConfDir.resolve("ranger-spark-audit.xml")
+    Files.write(
+      userAuditXml,
+      ("""<configuration>
+         |  <property>
+         |    <name>ranger.authz.remote.pdp.url</name>
+         |    <value>http://localhost:1</value>
+         |  </property>
+         |</configuration>""".stripMargin).getBytes(StandardCharsets.UTF_8))
+    val originalCl = Thread.currentThread().getContextClassLoader
+    val userCl = new URLClassLoader(Array(userConfDir.toUri.toURL), originalCl)
+    try {
+      Thread.currentThread().setContextClassLoader(userCl)
+      SparkRangerAdminPlugin.reset()
+      SparkRangerAdminPlugin.config = null
+      SparkRangerAdminPlugin.initialize()
+      assert(SparkRangerAdminPlugin.config.get("ranger.authz.remote.pdp.url") === null)
+    } finally {
+      Thread.currentThread().setContextClassLoader(originalCl)
+      userCl.close()
+      Files.deleteIfExists(userAuditXml)
+      Files.deleteIfExists(userConfDir)
+      SparkRangerAdminPlugin.reset()
+      SparkRangerAdminPlugin.config = null
+      SparkRangerAdminPlugin.initialize()
+    }
+  }
+
+  test("deny a uri access when a uri variant has no result") {
+    val properties = new Properties
+    properties.setProperty(
+      "ranger.authorizer.impl.class",
+      classOf[TrailingSlashNoResultAuthorizer].getName)
+    withAuthorizer(properties) {
+      val req = AccessRequest(
+        AccessResource(ObjectType.URI, "/tmp/data", null, null),
+        UserGroupInformation.createRemoteUser(bob),
+        OperationType.QUERY,
+        AccessType.READ)
+      val e = intercept[AccessControlException](verify(Seq(req)))
+      assert(e.getMessage.contains(s"Permission denied: user [$bob] does not have " +
+        "[read] privilege on [[/tmp/data, /tmp/data/]]"))
+      assert(!isAccessAllowed(req))
+    }
+  }
+
+  test("Ranger configuration is not read from Hadoop default resources") {
+    SparkRangerAdminPlugin.initialize()
+    // defined in core-default.xml
+    assert(SparkRangerAdminPlugin.config.get("fs.defaultFS") === null)
   }
 
   test("Ranger configuration is not read from system properties") {

@@ -54,6 +54,9 @@ case class FilteredShowTablesCommand(delegated: RunnableCommand)
     val database = r.getString(0)
     val table = r.getString(1)
     val isTemp = r.getBoolean(2)
+    if (FilteredShowTables.isLocalTempView(database, isTemp)) {
+      return true
+    }
     val objectType = if (isTemp) ObjectType.VIEW else ObjectType.TABLE
     val resource = AccessResource(objectType, database, table, null)
     val accessType = if (isExtended) AccessType.SELECT else AccessType.USE

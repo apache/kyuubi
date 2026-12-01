@@ -73,9 +73,11 @@ object SparkRangerAdminPlugin {
 
   final private val CONFIG_PREFIXES = Seq("ranger.", "xasecure.")
 
+  // a resource overrides the ones before it, so ranger-spark-security.xml goes last
   final private val CONFIG_RESOURCES = Seq(
-    s"ranger-$SERVICE_TYPE-security.xml",
-    s"ranger-$SERVICE_TYPE-audit.xml")
+    s"ranger-$SERVICE_TYPE-audit.xml",
+    s"ranger-$SERVICE_TYPE-policymgr-ssl.xml",
+    s"ranger-$SERVICE_TYPE-security.xml")
 
   @volatile private var authorizer: RangerAuthorizer = null
 
@@ -83,7 +85,7 @@ object SparkRangerAdminPlugin {
    * The Ranger configurations loaded from the Hadoop configuration resources,
    * e.g. ranger-spark-security.xml.
    */
-  private[ranger] var config: Configuration = null
+  @volatile private[ranger] var config: Configuration = null
 
   /**
    * For a Spark SQL query, it may contain 0 or more privilege objects to verify, e.g. a typical
@@ -92,11 +94,12 @@ object SparkRangerAdminPlugin {
    * This configuration controls whether to verify the privilege objects in single call or
    * to verify them one by one.
    */
-  def authorizeInSingleCall: Boolean = config.getBoolean(KEY_AUTHORIZE_IN_SINGLE_CALL, false)
+  def authorizeInSingleCall: Boolean =
+    ensureConfig().getBoolean(KEY_AUTHORIZE_IN_SINGLE_CALL, false)
 
   def getServiceType: String = SERVICE_TYPE
 
-  private def serviceName: String = config.get(KEY_SERVICE_NAME)
+  private def serviceName: String = ensureConfig().get(KEY_SERVICE_NAME)
 
   /**
    * authorizer initialization
@@ -127,39 +130,49 @@ object SparkRangerAdminPlugin {
     if (config.getBoolean(KEY_USE_USERGROUPS_FROM_USERSTORE, false)) {
       throw new IllegalArgumentException(
         s"$KEY_USE_USERGROUPS_FROM_USERSTORE is no longer supported. " +
-          "In Ranger PDP mode, set ranger.authz.default.use.rangerGroups=true on the " +
-          "Ranger PDP server; in embedded mode, set it in ranger-spark-security.xml.")
+          "Set ranger.authz.default.use.rangerGroups=true and " +
+          "ranger.authz.default.use.only.rangerGroups=true on the Ranger PDP server in " +
+          "Ranger PDP mode, or in ranger-spark-security.xml in embedded mode.")
     }
   }
 
   /**
    * Fails fast when the Ranger configuration resources lack a configuration the
-   * authorizer needs: the authorizer implementation defaults to the Ranger PDP mode,
-   * which requires the Ranger PDP server address.
+   * authorizer needs: the Ranger service name, and the Ranger PDP server address for
+   * the Ranger PDP mode, which is the default authorizer implementation.
    */
   private def validateRequiredConfig(props: Properties): Unit = {
+    if (Option(props.getProperty(KEY_SERVICE_NAME)).forall(_.trim.isEmpty)) {
+      throw new IllegalArgumentException(
+        s"$KEY_SERVICE_NAME must be configured in ranger-$SERVICE_TYPE-security.xml")
+    }
     val implClass = props.getProperty(KEY_IMPL_CLASS, REMOTE_AUTHORIZER_CLASS)
     if (implClass == REMOTE_AUTHORIZER_CLASS && props.getProperty(KEY_PDP_URL) == null) {
       throw new IllegalArgumentException(
-        s"$KEY_PDP_URL must be configured in ${CONFIG_RESOURCES.mkString(", ")}")
+        s"$KEY_PDP_URL must be configured in ranger-$SERVICE_TYPE-security.xml")
     }
   }
 
-  private def ensureConfig(): Unit = {
+  private def ensureConfig(): Configuration = {
     if (config == null) {
-      config = new Configuration
-      CONFIG_RESOURCES.foreach(addResourceIfReadable)
+      synchronized {
+        if (config == null) {
+          // Hadoop default resources, e.g. core-site.xml, are not loaded, so that only the
+          // Ranger configuration resources configure the authorizer.
+          val newConfig = new Configuration(false)
+          CONFIG_RESOURCES.foreach(addResourceIfReadable(newConfig, _))
+          config = newConfig
+        }
+      }
     }
+    config
   }
 
-  private def addResourceIfReadable(resource: String): Unit = {
-    val loader = Thread.currentThread().getContextClassLoader
-    val url = if (loader != null) loader.getResource(resource) else null
-    if (url != null) {
-      config.addResource(url)
-    } else {
-      config.addResource(resource)
-    }
+  private def addResourceIfReadable(conf: Configuration, resource: String): Unit = {
+    // Look up with the class loader of the plugin, not the thread context class loader,
+    // which also contains user jars (e.g. spark.jars in client mode) that could provide
+    // the resource.
+    Option(getClass.getClassLoader.getResource(resource)).foreach(url => conf.addResource(url))
   }
 
   private[ranger] def initialize(props: Properties): Unit = synchronized {
@@ -225,7 +238,7 @@ object SparkRangerAdminPlugin {
 
   private def context(): RangerAccessContext = {
     val additionalInfo = new java.util.HashMap[String, AnyRef]
-    val clusterName = config.get(KEY_CLUSTER_NAME)
+    val clusterName = ensureConfig().get(KEY_CLUSTER_NAME)
     if (clusterName != null) {
       additionalInfo.put(CONTEXT_INFO_CLUSTER_NAME, clusterName)
     }
@@ -247,6 +260,23 @@ object SparkRangerAdminPlugin {
 
   private def toAuthzRequest(req: AccessRequest): RangerAuthzRequest =
     toAuthzRequest(req, req.resource.toResourceInfos.head)
+
+  private def authorizeVariants(
+      authorizer: RangerAuthorizer,
+      req: AccessRequest): Option[RangerAuthzResult] = {
+    val variantResults = req.resource.toResourceInfos.map { resourceInfo =>
+      Option(authorizer.authorize(toAuthzRequest(req, resourceInfo)))
+    }
+    if (variantResults.exists(_.isEmpty)) {
+      // a variant without result may be denied by a policy, so it cannot be
+      // overridden by an ALLOW of another variant
+      None
+    } else {
+      variantResults.find(_.exists(isDeniedByPolicy))
+        .orElse(variantResults.find(_.exists(_.getDecision == AccessDecision.ALLOW)))
+        .getOrElse(variantResults.head)
+    }
+  }
 
   /**
    * batch verifying RangerAccessRequests
@@ -271,14 +301,7 @@ object SparkRangerAdminPlugin {
           accessResults <- Option(multiResult.getAccesses)
         } yield accessResults.asScala.map(Option(_)).toSeq).getOrElse(Seq.empty)
       } else {
-        requests.map { req =>
-          val variantResults = req.resource.toResourceInfos.map { resourceInfo =>
-            Option(authorizer.authorize(toAuthzRequest(req, resourceInfo)))
-          }
-          variantResults.find(_.exists(isDeniedByPolicy))
-            .orElse(variantResults.find(_.exists(_.getDecision == AccessDecision.ALLOW)))
-            .getOrElse(variantResults.head)
-        }
+        requests.map(authorizeVariants(authorizer, _))
       }
 
       // a missing result means the authorizer could not evaluate the request,
@@ -306,16 +329,14 @@ object SparkRangerAdminPlugin {
     }
   }
 
-  private def requireResult(result: RangerAuthzResult, req: AccessRequest): RangerAuthzResult =
-    if (result == null) {
-      // a missing result means the authorizer could not evaluate the request,
-      // which must not be treated as allowed
-      throw new AccessControlException(
-        s"Permission denied: no authorization result for user [${req.user}], " +
-          s"resource [${req.resource.getAsString}]")
-    } else {
-      result
-    }
+  /**
+   * A missing result means the authorizer could not evaluate the request, which must not
+   * be treated as allowed or as having no row filter or data mask.
+   */
+  private def noResult(req: AccessRequest): AccessControlException =
+    new AccessControlException(
+      s"Permission denied: no authorization result for user [${req.user}], " +
+        s"resource [${req.resource.getAsString}]")
 
   /**
    * An unmatched request is reported as DENY with policy id -1 by Ranger, while a
@@ -333,26 +354,36 @@ object SparkRangerAdminPlugin {
       }
   }
 
-  private def authorizeSubResource(
+  private def authorizeSubResources(
       req: AccessRequest,
       parentResource: String,
-      subResource: String,
-      accessType: AccessType): RangerAuthzResult = {
+      subResources: Seq[String],
+      accessType: AccessType): Map[String, RangerAuthzResult.ResultInfo] = {
     val attributes = Option(req.resource.getOwnerUser)
       .map(owner => java.util.Collections.singletonMap("OWNER", owner: AnyRef))
       .orNull
+    val subResourceSet = new java.util.LinkedHashSet[String](subResources.size)
+    subResources.foreach(subResourceSet.add)
     val resourceInfo = new RangerResourceInfo(
       parentResource,
-      java.util.Collections.singleton(subResource),
+      subResourceSet,
       null,
       attributes)
+    val permission = permissionOf(accessType)
     val access = new RangerAccessInfo(
       resourceInfo,
       req.opType.toString,
-      java.util.Collections.singleton(permissionOf(accessType)))
-    requireResult(
-      checkInitialized().authorize(new RangerAuthzRequest(userInfo(req), access, context())),
-      req)
+      java.util.Collections.singleton(permission))
+    val permResult = Option(
+      checkInitialized().authorize(new RangerAuthzRequest(userInfo(req), access, context())))
+      .flatMap(result => Option(result.getPermissions))
+      .flatMap(permissions => Option(permissions.get(permission)))
+      .getOrElse(throw noResult(req))
+    subResources.map { subResource =>
+      val resultInfo = Option(permResult.getSubResourceResult(subResource))
+        .getOrElse(throw noResult(req))
+      subResource -> resultInfo
+    }.toMap
   }
 
   def getFilterExpr(req: AccessRequest): Option[String] = {
@@ -363,37 +394,44 @@ object SparkRangerAdminPlugin {
     // or as its owner. The select permission is used because Ranger authorizes
     // row filter policies for select, not for the any-access marker.
     val (parentResource, tableSubResource) = req.resource.rowFilterResource
-    val result = authorizeSubResource(req, parentResource, tableSubResource, SELECT)
-    Option(result.getPermissions)
-      .flatMap { permissions =>
-        Option(permissions.get(permissionOf(SELECT)))
-      }
-      .flatMap { permission =>
-        Option(permission.getSubResourceResult(tableSubResource))
-      }
-      .map(_.getRowFilter)
-      .filter(rf => rf != null && rf.getFilterExpr != null && rf.getFilterExpr.nonEmpty)
+    val result = authorizeSubResources(req, parentResource, Seq(tableSubResource), SELECT)(
+      tableSubResource)
+    Option(result.getRowFilter)
       .map(_.getFilterExpr)
+      .filter(filterExpr => filterExpr != null && filterExpr.nonEmpty)
   }
 
-  def getMaskingExpr(req: AccessRequest): Option[String] = {
-    val col = req.resource.getColumn
+  def getMaskingExpr(req: AccessRequest): Option[String] = req.resource.getColumns match {
+    case Seq(column) => getMaskingExprs(req).get(column)
+    case _ =>
+      throw new AccessControlException(
+        s"Access denied: invalid [${req.resource.objectType}] resource for a data mask")
+  }
+
+  /**
+   * Returns data masking expressions keyed by column name for all columns in the
+   * request, evaluated in a single authorizer call via column sub-resources.
+   */
+  def getMaskingExprs(req: AccessRequest): Map[String, String] = {
     // As for the row filter, the data mask is cleared from the top-level result
-    // when the access is denied, so the column is authorized as a sub-resource
-    // of its table to keep the mask for view-only users and table owners.
-    val (parentResource, columnSubResource) = req.resource.dataMaskResource(col)
-    val result = authorizeSubResource(req, parentResource, columnSubResource, SELECT)
-    Option(result.getPermissions)
-      .flatMap { permissions =>
-        Option(permissions.get(permissionOf(SELECT)))
-      }
-      .flatMap { permission =>
-        Option(permission.getSubResourceResult(columnSubResource))
-      }
-      .map(_.getDataMask)
-      .filter(dm =>
-        dm != null && dm.getMaskType != null &&
-          !"MASK_NONE".equalsIgnoreCase(dm.getMaskType))
+    // when the access is denied, so the columns are authorized as sub-resources
+    // of their table to keep the masks for view-only users and table owners.
+    val (parentResource, columnSubResources) = req.resource.dataMaskResources
+    val results = authorizeSubResources(
+      req,
+      parentResource,
+      columnSubResources.map(_._2),
+      SELECT)
+    columnSubResources.flatMap { case (col, subResource) =>
+      toMaskingExpr(col, results(subResource)).map(col -> _)
+    }.toMap
+  }
+
+  private def toMaskingExpr(
+      col: String,
+      result: RangerAuthzResult.ResultInfo): Option[String] = {
+    Option(result.getDataMask)
+      .filter(dm => dm.getMaskType != null && !"MASK_NONE".equalsIgnoreCase(dm.getMaskType))
       .map { dm =>
         val maskType = dm.getMaskType
         if ("MASK_NULL".equalsIgnoreCase(maskType)) {
@@ -439,7 +477,7 @@ object SparkRangerAdminPlugin {
    * used for filtering outputs of SHOW commands
    */
   def isAccessAllowed(req: AccessRequest): Boolean = {
-    val result = checkInitialized().authorize(toAuthzRequest(req))
-    result != null && result.getDecision == AccessDecision.ALLOW
+    authorizeVariants(checkInitialized(), req)
+      .exists(_.getDecision == AccessDecision.ALLOW)
   }
 }

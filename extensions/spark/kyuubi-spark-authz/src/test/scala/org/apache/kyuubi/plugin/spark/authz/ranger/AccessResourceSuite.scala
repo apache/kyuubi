@@ -153,17 +153,37 @@ class AccessResourceSuite extends KyuubiFunSuite {
         AccessResource(COLUMN, "d", "t", "a,b").toResourceInfos.head.getName,
         "database/table/column")
     assert(commaColumnComponents.get("column") === "a,b")
+
+    val whitespaceComponents =
+      parse(AccessResource(TABLE, " ", " ", null).toResourceInfos.head.getName, "database/table")
+    assert(whitespaceComponents.get("database") === " ")
+    assert(whitespaceComponents.get("table") === " ")
   }
 
-  test("deny blank resource names") {
-    intercept[AccessControlException](AccessResource(DATABASE, null, null, null).toResourceInfos)
-    intercept[AccessControlException](AccessResource(TABLE, "d", " ", null).toResourceInfos)
+  test("deny empty resource names") {
+    intercept[AccessControlException](AccessResource(TABLE, "d", "", null).toResourceInfos)
     intercept[AccessControlException](AccessResource(COLUMN, "d", null, "c").toResourceInfos)
     intercept[AccessControlException](AccessResource(FUNCTION, "d", null, null).toResourceInfos)
     intercept[AccessControlException](AccessResource(URI, null, null, null).toResourceInfos)
   }
 
-  test("blank table and column database is checked against any database") {
+  test("keep whitespace-only resource names as literal values") {
+    assert(AccessResource(TABLE, " ", " ", null).toResourceInfos.head.getName === "table: / ")
+    assert(AccessResource(COLUMN, "d", "t", " ").toResourceInfos.head.getName === "column:d/t/ ")
+    assert(AccessResource.forColumns("d", "t", Seq("c1", " ")).dataMaskResources ===
+      (("table:d/t", Seq("c1" -> "column:c1", " " -> "column: "))))
+    assert(AccessResource(TABLE, " ", "t", null).getAsString === " /t")
+  }
+
+  test("empty database is checked against any database") {
+    // e.g. USE <catalog>, which switches to the empty namespace of the catalog
+    assert(AccessResource(DATABASE, "", null, null).toResourceInfos.head.getName === "database:*")
+    assert(AccessResource(DATABASE, null, null, null).toResourceInfos.head.getName ===
+      "database:*")
+    assert(AccessResource(DATABASE, "", null, null).getAsString === "*")
+  }
+
+  test("empty table and column database is checked against any database") {
     // the empty namespace of a multi-level catalog, e.g. jdbcns.root_tbl
     assert(AccessResource(TABLE, "", "root_tbl", null).toResourceInfos.head.getName ===
       "table:*/root_tbl")
@@ -175,16 +195,35 @@ class AccessResourceSuite extends KyuubiFunSuite {
       "column:*/root_tbl/c")
   }
 
+  test("omit an empty database in the string representation") {
+    assert(AccessResource(TABLE, "", "root_tbl", null).getAsString === "root_tbl")
+    assert(AccessResource(TABLE, null, "root_tbl", null).getAsString === "root_tbl")
+    assert(AccessResource(COLUMN, "", "root_tbl", "c").getAsString === "root_tbl/c")
+    assert(AccessResource(COLUMN, null, "root_tbl", "c").getAsString === "root_tbl/c")
+    assert(AccessResource(FUNCTION, "", "func", null).getAsString === "func")
+    assert(AccessResource(FUNCTION, null, "func", null).getAsString === "func")
+  }
+
   test("look up row filters and data masks through sub-resources") {
     val table = AccessResource(TABLE, "my/db", "t/1", null)
     assert(table.rowFilterResource === (("database:my\\/db", "table:t/1")))
 
     val column = AccessResource(COLUMN, "my/db", "t/1", "c/2")
-    assert(column.dataMaskResource("c/2") ===
-      (("table:my\\/db/t\\/1", "column:c/2")))
+    assert(column.dataMaskResources ===
+      (("table:my\\/db/t\\/1", Seq("c/2" -> "column:c/2"))))
+
+    val columns = AccessResource.forColumns("my/db", "t/1", Seq("c/2", "c1", "c/2"))
+    assert(columns.dataMaskResources ===
+      (("table:my\\/db/t\\/1", Seq("c/2" -> "column:c/2", "c1" -> "column:c1"))))
+
+    intercept[AccessControlException](column.rowFilterResource)
+    intercept[AccessControlException](table.dataMaskResources)
+    intercept[AccessControlException](AccessResource(COLUMN, "d", "t", null).dataMaskResources)
+    intercept[AccessControlException](
+      AccessResource.forColumns("d", "t", Seq("c1", "")).dataMaskResources)
   }
 
-  test("blank function database is checked against any database") {
+  test("empty function database is checked against any database") {
     assert(AccessResource(FUNCTION, "", "func", null).toResourceInfos.head.getName === "udf:*/func")
     assert(AccessResource(
       FUNCTION,
@@ -193,7 +232,7 @@ class AccessResourceSuite extends KyuubiFunSuite {
       null).toResourceInfos.head.getName === "udf:*/func")
   }
 
-  test("blank view database is checked against any database") {
+  test("empty view database is checked against any database") {
     // a local temporary view has no database in the SHOW TABLES output
     assert(AccessResource(VIEW, "", "temp_view", null).toResourceInfos.head.getName ===
       "table:*/temp_view")

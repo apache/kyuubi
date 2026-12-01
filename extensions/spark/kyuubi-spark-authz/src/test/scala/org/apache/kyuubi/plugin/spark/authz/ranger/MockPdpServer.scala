@@ -44,7 +44,7 @@ class MockPdpServer extends AutoCloseable {
   private val properties: Properties = {
     // the embedded authorizer reads configurations from the given properties only,
     // so feed the same ones the client-side plugin uses
-    val conf = new Configuration
+    val conf = new Configuration(false)
     conf.addResource(classOf[MockPdpServer].getClassLoader.getResource("ranger-spark-security.xml"))
     val ret = new Properties
     conf.iterator.asScala

@@ -71,9 +71,24 @@ object FilteredShowTablesExec extends FilteredShowObjectsCheck {
     val database = r.getString(0)
     val table = r.getString(1)
     val isTemp = r.getBoolean(2)
+    if (FilteredShowTables.isLocalTempView(database, isTemp)) {
+      return true
+    }
     val objectType = if (isTemp) ObjectType.VIEW else ObjectType.TABLE
     val resource = AccessResource(objectType, database, table, null)
     val request = AccessRequest(resource, ugi, OperationType.SHOWTABLES, AccessType.USE)
     SparkRangerAdminPlugin.isAccessAllowed(request)
   }
+}
+
+private[rowfilter] object FilteredShowTables {
+
+  /**
+   * A local temporary view belongs to the current session and has no database, which
+   * only policies on all databases match, so it is listed without a check, as dropping
+   * or renaming it is not checked either. Queries on it are still checked against the
+   * tables it reads. A global temporary view has a database and is still checked.
+   */
+  def isLocalTempView(database: String, isTemp: Boolean): Boolean =
+    isTemp && (database == null || database.isEmpty)
 }

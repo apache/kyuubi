@@ -226,14 +226,29 @@ class RangerRemoteAuthorizerSuite extends KyuubiFunSuite {
     assert(showFirst4Expr.nonEmpty && showFirst4Expr.get.contains("regexp_replace"))
   }
 
+  test("get mask exprs for multiple columns in a single call") {
+    val req = AccessRequest(
+      AccessResource.forColumns("default", "src", Seq("key", "value1", "value2", "value3")),
+      ugiOf(bob),
+      OperationType.QUERY,
+      SELECT)
+    val maskExprs = SparkRangerAdminPlugin.getMaskingExprs(req)
+    assert(!maskExprs.contains("key"))
+    assert(maskExprs("value1") === "md5(cast(value1 as string))")
+    assert(maskExprs("value2").startsWith("regexp_replace("))
+    assert(maskExprs("value3").contains("regexp_replace"))
+  }
+
   test("verify a table in the empty namespace") {
     // e.g. jdbcns.root_tbl in a JDBCTableCatalog; the blank database matches
     // the wildcard policies as it did on master
     Seq(SELECT, CREATE, DROP).foreach { accessType =>
       SparkRangerAdminPlugin.verify(Seq(tableReq(admin, "", "root_tbl", accessType)))
-      intercept[AccessControlException] {
+      val e = intercept[AccessControlException] {
         SparkRangerAdminPlugin.verify(Seq(tableReq(someone, "", "root_tbl", accessType)))
       }
+      assert(e.getMessage.contains(
+        s"does not have [${accessType.toString.toLowerCase}] privilege on [root_tbl]"))
     }
     // SHOW TABLES filters out tables for which the user has no access
     assert(SparkRangerAdminPlugin.isAccessAllowed(tableReq(admin, "", "root_tbl", USE)))

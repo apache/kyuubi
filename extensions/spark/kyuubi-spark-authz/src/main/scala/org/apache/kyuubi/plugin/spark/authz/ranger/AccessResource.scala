@@ -66,33 +66,37 @@ case class AccessResource private[ranger] (
    * e.g. "default/src" for a table, "default/src/id" for a column.
    */
   def getAsString: String = objectType match {
+    case DATABASE =>
+      // an empty database is checked against any database, see [[databaseAsRrn]]
+      if (StringUtils.isEmpty(database)) "*" else database
     case COLUMN =>
-      (Seq(database, table).filter(_ != null) ++ columns).mkString("/")
+      (Seq(database, table).filter(StringUtils.isNotEmpty) ++ columns).mkString("/")
     case FUNCTION =>
-      Seq(database, udf).filter(_ != null).mkString("/")
+      Seq(database, udf).filter(StringUtils.isNotEmpty).mkString("/")
     case URI =>
       // the uri is matched against both the exact path and the path with a
       // trailing slash, as the legacy plugin did; the root path has no second variant
       val path = Option(uri).map(normalizeUriPath).getOrElse("")
       if (path == File.separator) s"[$path]" else s"[$path, $path/]"
     case _ =>
-      Seq(database, table).filter(_ != null).mkString("/")
+      Seq(database, table).filter(StringUtils.isNotEmpty).mkString("/")
   }
 
   private[ranger] def toResourceInfos: Seq[RangerResourceInfo] = {
     val attributes = owner.map(o => java.util.Collections.singletonMap("OWNER", o: AnyRef)).orNull
     objectType match {
       case DATABASE =>
+        // An empty database is the empty namespace of a catalog, e.g. `USE <catalog>`.
         Seq(new RangerResourceInfo(
-          s"database:${requireRrnComponent(database, "database")}",
+          s"database:$databaseAsRrn",
           null,
           null,
           attributes))
       case FUNCTION =>
         // An unqualified function reference (e.g. a built-in or temporary function) has no
-        // database. The legacy plugin left the database blank, and blank values in the legacy
+        // database. The legacy plugin left the database empty, and empty values in the legacy
         // resource matched the wildcard values in policies, so keep the wildcard marker for
-        // the blank database. Blank table, column, and udf names indicate a broken command
+        // the empty database. Empty table, column, and udf names indicate a broken command
         // extraction, which matched no policy in the legacy resource, so deny them.
         val db = databaseAsRrn
         Seq(new RangerResourceInfo(
@@ -101,8 +105,8 @@ case class AccessResource private[ranger] (
           null,
           attributes))
       case COLUMN =>
-        // A blank database is the empty namespace of a multi-level catalog, e.g.
-        // "jdbcns.root_tbl" in a JDBCTableCatalog. A blank value in the legacy
+        // An empty database is the empty namespace of a multi-level catalog, e.g.
+        // "jdbcns.root_tbl" in a JDBCTableCatalog. An empty value in the legacy
         // resource matched the wildcard values in policies, so map it to the
         // wildcard marker as the view and function branches do.
         val db = databaseAsRrn
@@ -151,8 +155,8 @@ case class AccessResource private[ranger] (
         }
       case VIEW =>
         // A local temporary view has no database in the SHOW TABLES output. The legacy
-        // plugin left the database blank, and blank values in the legacy resource matched
-        // the wildcard values in policies, so keep the wildcard marker for the blank
+        // plugin left the database empty, and empty values in the legacy resource matched
+        // the wildcard values in policies, so keep the wildcard marker for the empty
         // database, as the unqualified function reference case does.
         val db = databaseAsRrn
         Seq(new RangerResourceInfo(
@@ -171,14 +175,14 @@ case class AccessResource private[ranger] (
   }
 
   /**
-   * The database level of a resource name. A blank database is the empty namespace
-   * of a multi-level catalog, e.g. "jdbcns.root_tbl" in a JDBCTableCatalog; a blank
-   * value in the legacy resource matched the wildcard values in policies, so map it
-   * to the wildcard marker. Other blank resource levels are denied by
-   * [[requireRrnComponent]].
+   * The database level of a resource name. An empty database is the empty namespace
+   * of a catalog, e.g. "jdbcns.root_tbl" in a JDBCTableCatalog; an empty value in the
+   * legacy resource matched the wildcard values in policies, so map it to the wildcard
+   * marker. Other empty resource levels are denied by [[requireRrnComponent]]. A
+   * whitespace-only name is a literal value, as in the legacy resource.
    */
   private def databaseAsRrn: String =
-    if (StringUtils.isBlank(database)) "*" else escapeRrnMetaChars(database)
+    if (StringUtils.isEmpty(database)) "*" else escapeRrnMetaChars(database)
 
   /**
    * The parent resource name and the sub-resource name for a table row filter
@@ -186,20 +190,35 @@ case class AccessResource private[ranger] (
    * access is denied, but keeps it on the sub-resource result, so the table is
    * looked up as a sub-resource of its database.
    */
-  private[ranger] def rowFilterResource: (String, String) = {
-    val tableSubResource = s"table:${requireSubResourceComponent(table, "table")}"
-    (s"database:$databaseAsRrn", tableSubResource)
+  private[ranger] def rowFilterResource: (String, String) = objectType match {
+    case TABLE | VIEW =>
+      val tableSubResource = s"table:${requireSubResourceComponent(table, "table")}"
+      (s"database:$databaseAsRrn", tableSubResource)
+    case _ =>
+      throw new AccessControlException(
+        s"Access denied: invalid [$objectType] resource for a row filter")
   }
 
   /**
-   * The parent resource name and the sub-resource name for a column data mask
-   * lookup. Ranger clears the data mask from the top-level result when the access
-   * is denied, but keeps it on the sub-resource result, so the column is looked up
-   * as a sub-resource of its table.
+   * The parent resource name and (column, sub-resource) pairs for looking up data
+   * masks for all columns of a table in a single authorizer call. Ranger clears the
+   * data mask from the top-level result when the access is denied, but keeps it on
+   * the sub-resource result, so the columns are looked up as sub-resources of their
+   * table.
    */
-  private[ranger] def dataMaskResource(column: String): (String, String) = {
-    val parent = s"table:$databaseAsRrn/${requireRrnComponent(table, "table")}"
-    (parent, s"column:${requireSubResourceComponent(column, "column")}")
+  private[ranger] def dataMaskResources: (String, Seq[(String, String)]) = objectType match {
+    case COLUMN if columns.nonEmpty =>
+      val parent = s"table:$databaseAsRrn/${requireRrnComponent(table, "table")}"
+      val subResources = columns.distinct.map { column =>
+        column -> s"column:${requireSubResourceComponent(column, "column")}"
+      }
+      (parent, subResources)
+    case COLUMN =>
+      throw new AccessControlException(
+        s"Access denied: invalid [$objectType] resource, empty column")
+    case _ =>
+      throw new AccessControlException(
+        s"Access denied: invalid [$objectType] resource for a data mask")
   }
 
   /**
@@ -218,28 +237,28 @@ case class AccessResource private[ranger] (
 
   /**
    * Returns the RRN component for the given resource name, throwing an access
-   * control exception for a blank name. The RRN parser rejects blank resource
-   * values, and the legacy plugin had no value for a blank name, which matched
+   * control exception for an empty name. The RRN parser rejects empty resource
+   * values, and the legacy plugin had no value for an empty name, which matched
    * no policy, so the access is denied rather than being evaluated against the
-   * wildcard marker. A blank database is handled by [[databaseAsRrn]] instead.
+   * wildcard marker. An empty database is handled by [[databaseAsRrn]] instead.
    */
   private def requireRrnComponent(value: String, name: String): String =
-    if (StringUtils.isBlank(value)) {
+    if (StringUtils.isEmpty(value)) {
       throw new AccessControlException(
-        s"Access denied: invalid [$objectType] resource, blank $name")
+        s"Access denied: invalid [$objectType] resource, empty $name")
     } else {
       escapeRrnMetaChars(value)
     }
 
   /**
    * Returns the value of a sub-resource, throwing an access control exception for
-   * a blank name. Sub-resource values are read verbatim by the authorizer, so they
+   * an empty name. Sub-resource values are read verbatim by the authorizer, so they
    * must not be RRN-escaped.
    */
   private def requireSubResourceComponent(value: String, name: String): String =
-    if (StringUtils.isBlank(value)) {
+    if (StringUtils.isEmpty(value)) {
       throw new AccessControlException(
-        s"Access denied: invalid [$objectType] resource, blank $name")
+        s"Access denied: invalid [$objectType] resource, empty $name")
     } else {
       value
     }
@@ -293,7 +312,7 @@ object AccessResource {
   /**
    * Creates a resource for multiple columns.
    */
-  private[ranger] def forColumns(
+  private[authz] def forColumns(
       firstLevelResource: String,
       secondLevelResource: String,
       columns: Seq[String],
