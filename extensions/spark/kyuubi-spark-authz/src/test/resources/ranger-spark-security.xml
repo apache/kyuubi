@@ -56,4 +56,12 @@
       Also set in ranger-spark-policymgr-ssl.xml, to verify that this file takes precedence
     </description>
   </property>
+
+  <property>
+    <name>ranger.plugin.spark.test.service.config.source</name>
+    <value>ranger-spark-security.xml</value>
+    <description>
+      Also set in ranger-spark-hive_jenkins-security.xml, which takes precedence
+    </description>
+  </property>
 </configuration>

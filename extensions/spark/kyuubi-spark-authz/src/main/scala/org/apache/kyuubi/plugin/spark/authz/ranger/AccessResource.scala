@@ -88,7 +88,7 @@ case class AccessResource private[ranger] (
       case DATABASE =>
         // An empty database is the empty namespace of a catalog, e.g. `USE <catalog>`.
         Seq(new RangerResourceInfo(
-          s"database:$databaseAsRrn",
+          s"database:${singleLevelRrn(databaseAsRrn)}",
           null,
           null,
           attributes))
@@ -150,7 +150,7 @@ case class AccessResource private[ranger] (
           Seq(new RangerResourceInfo(s"url:$path", null, null, attributes))
         } else {
           Seq(
-            new RangerResourceInfo(s"url:$path", null, null, attributes),
+            new RangerResourceInfo(s"url:${singleLevelRrn(path)}", null, null, attributes),
             new RangerResourceInfo(s"url:$path/", null, null, attributes))
         }
       case VIEW =>
@@ -193,7 +193,7 @@ case class AccessResource private[ranger] (
   private[ranger] def rowFilterResource: (String, String) = objectType match {
     case TABLE | VIEW =>
       val tableSubResource = s"table:${requireSubResourceComponent(table, "table")}"
-      (s"database:$databaseAsRrn", tableSubResource)
+      (s"database:${singleLevelRrn(databaseAsRrn)}", tableSubResource)
     case _ =>
       throw new AccessControlException(
         s"Access denied: invalid [$objectType] resource for a row filter")
@@ -231,6 +231,14 @@ case class AccessResource private[ranger] (
    */
   private def escapeRrnMetaChars(value: String): String =
     value.replace("\\", "\\\\").replace("/", "\\/")
+
+  /**
+   * The RRN parser rejects a resource name that is blank as a whole, which only a
+   * single-level name can be, e.g. "database: " for a database named " ". Escape its
+   * first character, which the parser reads back as the literal character.
+   */
+  private def singleLevelRrn(value: String): String =
+    if (StringUtils.isBlank(value)) s"\\$value" else value
 
   private def normalizeUriPath(path: String): String =
     if (path == File.separator) path else path.stripSuffix(File.separator)

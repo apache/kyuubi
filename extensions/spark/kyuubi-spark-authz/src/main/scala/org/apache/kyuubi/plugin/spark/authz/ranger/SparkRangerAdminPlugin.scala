@@ -17,6 +17,7 @@
 
 package org.apache.kyuubi.plugin.spark.authz.ranger
 
+import java.io.File
 import java.util.Properties
 
 import scala.collection.JavaConverters._
@@ -26,7 +27,7 @@ import org.apache.hadoop.conf.Configuration
 import org.apache.hadoop.util.ShutdownHookManager
 import org.apache.ranger.authz.api.{RangerAuthorizer, RangerAuthorizerFactory}
 import org.apache.ranger.authz.model._
-import org.apache.ranger.authz.model.RangerAccessContext.CONTEXT_INFO_CLUSTER_NAME
+import org.apache.ranger.authz.model.RangerAccessContext.{CONTEXT_INFO_CLUSTER_NAME, CONTEXT_INFO_CLUSTER_TYPE}
 import org.apache.ranger.authz.model.RangerAuthzResult.AccessDecision
 import org.slf4j.LoggerFactory
 
@@ -63,6 +64,9 @@ object SparkRangerAdminPlugin {
   final private val KEY_PDP_URL = "ranger.authz.remote.pdp.url"
   final private val KEY_SERVICE_NAME = s"ranger.plugin.$SERVICE_TYPE.service.name"
   final private val KEY_CLUSTER_NAME = s"ranger.plugin.$SERVICE_TYPE.access.cluster.name"
+  final private val KEY_AMBARI_CLUSTER_NAME = s"ranger.plugin.$SERVICE_TYPE.ambari.cluster.name"
+  final private val KEY_CLUSTER_TYPE = s"ranger.plugin.$SERVICE_TYPE.access.cluster.type"
+  final private val KEY_AMBARI_CLUSTER_TYPE = s"ranger.plugin.$SERVICE_TYPE.ambari.cluster.type"
   final private val KEY_AUTHORIZE_IN_SINGLE_CALL =
     s"ranger.plugin.$SERVICE_TYPE.authorize.in.single.call"
   final private val KEY_USE_USERGROUPS_FROM_USERSTORE =
@@ -74,10 +78,10 @@ object SparkRangerAdminPlugin {
   final private val CONFIG_PREFIXES = Seq("ranger.", "xasecure.")
 
   // a resource overrides the ones before it, so ranger-spark-security.xml goes last
-  final private val CONFIG_RESOURCES = Seq(
-    s"ranger-$SERVICE_TYPE-audit.xml",
-    s"ranger-$SERVICE_TYPE-policymgr-ssl.xml",
-    s"ranger-$SERVICE_TYPE-security.xml")
+  final private val CONFIG_RESOURCE_SUFFIXES = Seq("audit.xml", "policymgr-ssl.xml", "security.xml")
+
+  private def configResources(prefix: String): Seq[String] =
+    CONFIG_RESOURCE_SUFFIXES.map(suffix => s"$prefix-$suffix")
 
   @volatile private var authorizer: RangerAuthorizer = null
 
@@ -111,7 +115,8 @@ object SparkRangerAdminPlugin {
     val props = new Properties
     config.iterator.asScala
       .filter(entry => CONFIG_PREFIXES.exists(entry.getKey.startsWith))
-      .foreach(entry => props.put(entry.getKey, entry.getValue))
+      // the iterator returns raw values, so get them again to expand references
+      .foreach(entry => props.put(entry.getKey, config.get(entry.getKey)))
     // The Ranger authorizer factory defaults to the embedded authorizer, but the
     // plugin default is the Ranger PDP remote authorizer. Set it explicitly when
     // the configuration does not select an implementation.
@@ -160,7 +165,13 @@ object SparkRangerAdminPlugin {
           // Hadoop default resources, e.g. core-site.xml, are not loaded, so that only the
           // Ranger configuration resources configure the authorizer.
           val newConfig = new Configuration(false)
-          CONFIG_RESOURCES.foreach(addResourceIfReadable(newConfig, _))
+          configResources(s"ranger-$SERVICE_TYPE").foreach(addResourceIfReadable(newConfig, _))
+          // the resources of the service, e.g. ranger-spark-<service>-security.xml, override
+          // the ones of the service type, as in the legacy plugin
+          Option(newConfig.get(KEY_SERVICE_NAME)).filter(_.nonEmpty).foreach { service =>
+            configResources(s"ranger-$SERVICE_TYPE-$service")
+              .foreach(addResourceIfReadable(newConfig, _))
+          }
           config = newConfig
         }
       }
@@ -171,8 +182,10 @@ object SparkRangerAdminPlugin {
   private def addResourceIfReadable(conf: Configuration, resource: String): Unit = {
     // Look up with the class loader of the plugin, not the thread context class loader,
     // which also contains user jars (e.g. spark.jars in client mode) that could provide
-    // the resource.
-    Option(getClass.getClassLoader.getResource(resource)).foreach(url => conf.addResource(url))
+    // the resource, and then in the working directory, as the legacy plugin did.
+    Option(getClass.getClassLoader.getResource(resource))
+      .orElse(Some(new File(resource)).filter(_.isFile).map(_.toURI.toURL))
+      .foreach(url => conf.addResource(url))
   }
 
   private[ranger] def initialize(props: Properties): Unit = synchronized {
@@ -236,12 +249,17 @@ object SparkRangerAdminPlugin {
     case _ => accessType.toString.toLowerCase
   }
 
+  private def firstNonEmptyConfig(keys: String*): Option[String] =
+    keys.iterator.map(key => ensureConfig().get(key)).find(value => value != null && value.nonEmpty)
+
   private def context(): RangerAccessContext = {
     val additionalInfo = new java.util.HashMap[String, AnyRef]
-    val clusterName = ensureConfig().get(KEY_CLUSTER_NAME)
-    if (clusterName != null) {
-      additionalInfo.put(CONTEXT_INFO_CLUSTER_NAME, clusterName)
-    }
+    // Send the cluster name and type of the plugin, read with the fallbacks of the legacy
+    // plugin, so that a shared Ranger PDP server does not evaluate its own instead.
+    firstNonEmptyConfig(KEY_CLUSTER_NAME, KEY_AMBARI_CLUSTER_NAME)
+      .foreach(additionalInfo.put(CONTEXT_INFO_CLUSTER_NAME, _))
+    firstNonEmptyConfig(KEY_CLUSTER_TYPE, KEY_AMBARI_CLUSTER_TYPE)
+      .foreach(additionalInfo.put(CONTEXT_INFO_CLUSTER_TYPE, _))
     val ctx = new RangerAccessContext(SERVICE_TYPE, serviceName)
     ctx.setAccessTime(System.currentTimeMillis)
     ctx.setAdditionalInfo(additionalInfo)

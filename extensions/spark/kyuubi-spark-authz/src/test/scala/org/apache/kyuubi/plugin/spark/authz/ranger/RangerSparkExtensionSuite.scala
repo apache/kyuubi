@@ -348,6 +348,11 @@ abstract class RangerSparkExtensionSuite extends KyuubiFunSuite
             doAs(bob, sql(s"SHOW TABLES FROM $namespace").collect().map(_.getString(1)).toSeq)
           assert(shownTables(db) === Seq(tempView))
           assert(shownTables("global_temp") === Seq(tempView))
+          // so does the extended listing
+          val shownExtendedTables = doAs(
+            bob,
+            sql(s"SHOW TABLE EXTENDED FROM $db LIKE '*'").collect().map(_.getString(1)).toSeq)
+          assert(shownExtendedTables === Seq(tempView))
           // queries on the local temporary view are still checked against its table
           intercept[AccessControlException](doAs(bob, sql(s"SELECT * FROM $tempView").collect()))
         }

@@ -19,7 +19,7 @@ package org.apache.kyuubi.plugin.spark.authz.ranger
 
 import java.net.URLClassLoader
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
+import java.nio.file.{Files, Paths}
 import java.util.Properties
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -84,6 +84,25 @@ class TrailingSlashNoResultAuthorizer(properties: Properties)
  * An embedded authorizer wrapper that records every single-request authorization
  * call so tests can verify call batching and deduplication.
  */
+/**
+ * An authorizer that keeps the properties it is created with, to verify how the
+ * plugin builds them from the Ranger configuration resources.
+ */
+object PropertiesCapturingAuthorizer {
+  @volatile var properties: Properties = _
+}
+
+class PropertiesCapturingAuthorizer(properties: Properties)
+  extends RangerAuthorizer(properties) {
+  PropertiesCapturingAuthorizer.properties = properties
+  override def init(): Unit = ()
+  override def close(): Unit = {}
+  override def authorize(request: RangerAuthzRequest): RangerAuthzResult = null
+  override def authorize(request: RangerMultiAuthzRequest): RangerMultiAuthzResult = null
+  override def getResourcePermissions(
+      request: RangerResourcePermissionsRequest): RangerResourcePermissions = null
+}
+
 object RecordingEmbeddedAuthorizer {
   val requests = new ConcurrentLinkedQueue[RangerAuthzRequest]()
 }
@@ -398,6 +417,67 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
     }
   }
 
+  test("expand references in the Ranger configuration resources") {
+    SparkRangerAdminPlugin.initialize()
+    val config = SparkRangerAdminPlugin.config
+    val implClass = config.get("ranger.authorizer.impl.class")
+    val testKeys = Seq("ranger.test.pdp.host", "ranger.authz.remote.pdp.url", "ranger.test.tmp.dir")
+    config.set("ranger.authorizer.impl.class", classOf[PropertiesCapturingAuthorizer].getName)
+    config.set("ranger.test.pdp.host", "pdp.example")
+    config.set("ranger.authz.remote.pdp.url", "http://${ranger.test.pdp.host}:6500")
+    // JVM system properties fill references, as in other Hadoop configuration files
+    config.set("ranger.test.tmp.dir", "${java.io.tmpdir}/ranger")
+    try {
+      SparkRangerAdminPlugin.reset()
+      SparkRangerAdminPlugin.initialize()
+      val props = PropertiesCapturingAuthorizer.properties
+      assert(props.getProperty("ranger.authz.remote.pdp.url") === "http://pdp.example:6500")
+      assert(props.getProperty("ranger.test.tmp.dir") ===
+        System.getProperty("java.io.tmpdir") + "/ranger")
+    } finally {
+      testKeys.foreach(config.unset)
+      config.set("ranger.authorizer.impl.class", implClass)
+      SparkRangerAdminPlugin.reset()
+      SparkRangerAdminPlugin.initialize()
+    }
+  }
+
+  test("send the cluster name and type of the plugin in the request context") {
+    SparkRangerAdminPlugin.initialize()
+    val config = SparkRangerAdminPlugin.config
+    val props = new Properties
+    config.iterator.asScala
+      .filter(e => e.getKey.startsWith("ranger.") || e.getKey.startsWith("xasecure."))
+      .foreach(e => props.put(e.getKey, e.getValue))
+    props.setProperty("ranger.authorizer.impl.class", classOf[RecordingEmbeddedAuthorizer].getName)
+    // the cluster type is read from the fallback key of the legacy plugin
+    config.set("ranger.plugin.spark.access.cluster.name", "test_cluster")
+    config.set("ranger.plugin.spark.ambari.cluster.type", "test_type")
+    try {
+      withAuthorizer(props) {
+        RecordingEmbeddedAuthorizer.requests.clear()
+        isAccessAllowed(tableSelectRequest(bob, defaultDb, "src"))
+        val additionalInfo =
+          RecordingEmbeddedAuthorizer.requests.asScala.head.getContext.getAdditionalInfo
+        assert(additionalInfo.get("clusterName") === "test_cluster")
+        assert(additionalInfo.get("clusterType") === "test_type")
+      }
+    } finally {
+      config.unset("ranger.plugin.spark.access.cluster.name")
+      config.unset("ranger.plugin.spark.ambari.cluster.type")
+    }
+  }
+
+  test("check a whitespace-only database name") {
+    SparkRangerAdminPlugin.initialize()
+    val ugi = UserGroupInformation.createRemoteUser(bob)
+    val database = AccessResource(ObjectType.DATABASE, " ", null, null)
+    assert(!isAccessAllowed(
+      AccessRequest(database, ugi, OperationType.SHOWDATABASES, AccessType.USE)))
+    val table = AccessResource(ObjectType.TABLE, " ", "src", null)
+    assert(getFilterExpr(AccessRequest(table, ugi, OperationType.QUERY, AccessType.SELECT)).isEmpty)
+  }
+
   test("deny accesses when the authorizer returns no result") {
     val properties = new Properties
     properties.setProperty("ranger.authorizer.impl.class", classOf[NoResultAuthorizer].getName)
@@ -476,6 +556,9 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
     assert(config.get("xasecure.policymgr.clientssl.truststore") === "/tmp/test-truststore.jks")
     // ranger-spark-security.xml takes precedence over the other resources
     assert(config.get("ranger.plugin.spark.test.config.source") === "ranger-spark-security.xml")
+    // and the resources of the service take precedence over the ones of the service type
+    assert(config.get("ranger.plugin.spark.test.service.config.source") ===
+      "ranger-spark-hive_jenkins-security.xml")
 
     // a resource on the thread context class loader, e.g. in a user jar, is not read
     val userConfDir = Files.createTempDirectory("ranger-user-conf-")
@@ -501,6 +584,31 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
       userCl.close()
       Files.deleteIfExists(userAuditXml)
       Files.deleteIfExists(userConfDir)
+      SparkRangerAdminPlugin.reset()
+      SparkRangerAdminPlugin.config = null
+      SparkRangerAdminPlugin.initialize()
+    }
+  }
+
+  test("read Ranger configuration resources from the working directory") {
+    // ranger-spark-audit.xml is not on the class path of the tests
+    val auditXml = Paths.get("ranger-spark-audit.xml")
+    assert(!Files.exists(auditXml))
+    Files.write(
+      auditXml,
+      ("""<configuration>
+         |  <property>
+         |    <name>ranger.plugin.spark.test.working.dir</name>
+         |    <value>true</value>
+         |  </property>
+         |</configuration>""".stripMargin).getBytes(StandardCharsets.UTF_8))
+    try {
+      SparkRangerAdminPlugin.reset()
+      SparkRangerAdminPlugin.config = null
+      SparkRangerAdminPlugin.initialize()
+      assert(SparkRangerAdminPlugin.config.get("ranger.plugin.spark.test.working.dir") === "true")
+    } finally {
+      Files.deleteIfExists(auditXml)
       SparkRangerAdminPlugin.reset()
       SparkRangerAdminPlugin.config = null
       SparkRangerAdminPlugin.initialize()

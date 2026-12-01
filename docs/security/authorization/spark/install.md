@@ -51,18 +51,21 @@ The plugin supports two authorizer modes, selected by `ranger.authorizer.impl.cl
   requests are evaluated locally on the Spark driver side.
 
 :::{warning}
-The plugin reads Ranger configuration only from `ranger-spark-audit.xml`,
-`ranger-spark-policymgr-ssl.xml` and `ranger-spark-security.xml`, in that order, so
-`ranger-spark-security.xml` takes precedence. Hadoop default resources (such as
-`core-site.xml`) and JVM system properties are ignored. The files are looked up with the
-class loader of the plugin, so user jars (e.g. `spark.jars`) cannot provide them when the
-plugin is installed in `$SPARK_HOME/jars`. Users who can change the classpath or the JVM
-options of the engine process can still replace the configuration, for example through
-`spark.driver.extraClassPath`, `spark.driver.userClassPathFirst` or
+The plugin reads Ranger configuration from `ranger-spark-audit.xml`,
+`ranger-spark-policymgr-ssl.xml` and `ranger-spark-security.xml`, then from the files of the
+service, e.g. `ranger-spark-<service>-security.xml`; a file takes precedence over the ones
+before it. The files are looked up with the class loader of the plugin and then in the
+working directory, so user jars (e.g. `spark.jars`) cannot provide them when the plugin is
+installed in `$SPARK_HOME/jars`. Hadoop default resources (such as `core-site.xml`) are not
+read, and JVM system properties are not read as settings, but they can fill `${...}`
+references in the files, as in other Hadoop configuration files. Users who can change the
+classpath or the JVM options of the engine process can still change the configuration, for
+example through `spark.driver.extraClassPath`, `spark.driver.userClassPathFirst` or
 `spark.driver.extraJavaOptions`, or through `spark.files` and `spark.yarn.dist.files` in
 YARN cluster mode, where the working directory of the driver is on its classpath. Restrict
 these Spark configurations, e.g. with `kyuubi.session.conf.restrict.list`. The plugin also
-fails to initialize when the Ranger PDP server address is missing for the Ranger PDP mode.
+fails to initialize when the Ranger service name, or the Ranger PDP server address in Ranger
+PDP mode, is missing.
 :::
 
 #### Ranger PDP mode (default)

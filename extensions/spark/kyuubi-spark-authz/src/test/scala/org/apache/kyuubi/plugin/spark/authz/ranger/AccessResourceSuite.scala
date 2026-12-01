@@ -175,6 +175,17 @@ class AccessResourceSuite extends KyuubiFunSuite {
     assert(AccessResource(TABLE, " ", "t", null).getAsString === " /t")
   }
 
+  test("escape a whitespace-only single-level resource name") {
+    // the RRN parser rejects a resource name that is blank as a whole
+    assert(AccessResource(DATABASE, " ", null, null).toResourceInfos.head.getName ===
+      "database:\\ ")
+    assert(AccessResource(TABLE, " ", "t", null).rowFilterResource ===
+      (("database:\\ ", "table:t")))
+    assert(AccessResource(URI, " ", null, null).toResourceInfos.map(_.getName) ===
+      Seq("url:\\ ", "url: /"))
+    assert(new RangerResourceNameParser("database").parseToMap("\\ ").get("database") === " ")
+  }
+
   test("empty database is checked against any database") {
     // e.g. USE <catalog>, which switches to the empty namespace of the catalog
     assert(AccessResource(DATABASE, "", null, null).toResourceInfos.head.getName === "database:*")
