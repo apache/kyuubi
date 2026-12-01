@@ -52,9 +52,9 @@ The plugin supports two authorizer modes, selected by `ranger.authorizer.impl.cl
 
 :::{warning}
 The plugin reads Ranger configuration from `ranger-spark-audit.xml`,
-`ranger-spark-policymgr-ssl.xml` and `ranger-spark-security.xml`, then from the files of the
+`ranger-spark-security.xml` and `ranger-spark-policymgr-ssl.xml`, then from the files of the
 service, e.g. `ranger-spark-<service>-security.xml`; a file takes precedence over the ones
-before it. The files are looked up with the class loader of the plugin and then in the
+before it, except that the files of the service cannot change the service name. The files are looked up with the class loader of the plugin and then in the
 working directory, so user jars (e.g. `spark.jars`) cannot provide them when the plugin is
 installed in `$SPARK_HOME/jars`. Hadoop default resources (such as `core-site.xml`) are not
 read, and JVM system properties are not read as settings, but they can fill `${...}`
@@ -115,6 +115,10 @@ Ranger PDP server.
 
 Configure the Ranger PDP server in `ranger-pdp-site.xml` as well:
 
+- `ranger.authz.service.<service>.servicetype=hive` must map the service to its service
+  type. The plugin leaves the service type to the PDP server, which loads the service with
+  the settings of that type, e.g. `ranger.authz.servicetype.hive.*`, and rejects requests
+  for a service without a service type.
 - `ranger.pdp.service.<service>.delegation.users` must list the authenticated caller
   (or callers) that the plugin uses. The plugin sends authorization requests on behalf
   of the session user, and the PDP rejects requests from a caller that is not listed

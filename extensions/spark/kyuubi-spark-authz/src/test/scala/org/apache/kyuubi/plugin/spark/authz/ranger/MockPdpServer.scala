@@ -47,11 +47,21 @@ class MockPdpServer extends AutoCloseable {
     val conf = new Configuration(false)
     conf.addResource(classOf[MockPdpServer].getClassLoader.getResource("ranger-spark-security.xml"))
     val ret = new Properties
+    // configure the service as a shared Ranger PDP server does: it maps the service to the
+    // hive service type, scopes the settings to that type, and loads the service on its
+    // first request, so a request carrying another service type would load no policies
+    val pluginPrefix = "ranger.plugin.spark."
     conf.iterator.asScala
       .filter(entry => entry.getKey.startsWith("ranger.") || entry.getKey.startsWith("xasecure."))
-      .foreach(entry => ret.put(entry.getKey, entry.getValue))
-    ret.put("ranger.authz.init.services", "hive_jenkins")
-    ret.put("ranger.authz.service.hive_jenkins.servicetype", "spark")
+      .foreach { entry =>
+        val key = if (entry.getKey.startsWith(pluginPrefix)) {
+          "ranger.authz.servicetype.hive." + entry.getKey.stripPrefix(pluginPrefix)
+        } else {
+          entry.getKey
+        }
+        ret.put(key, entry.getValue)
+      }
+    ret.put("ranger.authz.service.hive_jenkins.servicetype", "hive")
     ret.put("ranger.authz.app.type", "ranger-authz-pdp")
     ret
   }

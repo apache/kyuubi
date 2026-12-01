@@ -29,6 +29,7 @@ import org.apache.ranger.authz.api.{RangerAuthorizer, RangerAuthorizerFactory}
 import org.apache.ranger.authz.model._
 import org.apache.ranger.authz.model.RangerAccessContext.{CONTEXT_INFO_CLUSTER_NAME, CONTEXT_INFO_CLUSTER_TYPE}
 import org.apache.ranger.authz.model.RangerAuthzResult.AccessDecision
+import org.apache.ranger.authz.remote.RangerRemoteAuthorizer
 import org.slf4j.LoggerFactory
 
 import org.apache.kyuubi.plugin.spark.authz.AccessControlException
@@ -72,13 +73,13 @@ object SparkRangerAdminPlugin {
   final private val KEY_USE_USERGROUPS_FROM_USERSTORE =
     s"ranger.plugin.$SERVICE_TYPE.use.usergroups.from.userstore.enabled"
 
-  final private val REMOTE_AUTHORIZER_CLASS: String =
-    classOf[org.apache.ranger.authz.remote.RangerRemoteAuthorizer].getName
+  final private val REMOTE_AUTHORIZER_CLASS: String = classOf[RangerRemoteAuthorizer].getName
 
   final private val CONFIG_PREFIXES = Seq("ranger.", "xasecure.")
 
-  // a resource overrides the ones before it, so ranger-spark-security.xml goes last
-  final private val CONFIG_RESOURCE_SUFFIXES = Seq("audit.xml", "policymgr-ssl.xml", "security.xml")
+  // a resource overrides the ones before it, in the order of the legacy plugin
+  final private val CONFIG_RESOURCE_SUFFIXES =
+    Seq("audit.xml", "security.xml", "policymgr-ssl.xml")
 
   private def configResources(prefix: String): Seq[String] =
     CONFIG_RESOURCE_SUFFIXES.map(suffix => s"$prefix-$suffix")
@@ -167,10 +168,12 @@ object SparkRangerAdminPlugin {
           val newConfig = new Configuration(false)
           configResources(s"ranger-$SERVICE_TYPE").foreach(addResourceIfReadable(newConfig, _))
           // the resources of the service, e.g. ranger-spark-<service>-security.xml, override
-          // the ones of the service type, as in the legacy plugin
+          // the ones of the service type, but not the service name that selects them, as in
+          // the legacy plugin
           Option(newConfig.get(KEY_SERVICE_NAME)).filter(_.nonEmpty).foreach { service =>
             configResources(s"ranger-$SERVICE_TYPE-$service")
               .foreach(addResourceIfReadable(newConfig, _))
+            newConfig.set(KEY_SERVICE_NAME, service)
           }
           config = newConfig
         }
@@ -260,7 +263,15 @@ object SparkRangerAdminPlugin {
       .foreach(additionalInfo.put(CONTEXT_INFO_CLUSTER_NAME, _))
     firstNonEmptyConfig(KEY_CLUSTER_TYPE, KEY_AMBARI_CLUSTER_TYPE)
       .foreach(additionalInfo.put(CONTEXT_INFO_CLUSTER_TYPE, _))
-    val ctx = new RangerAccessContext(SERVICE_TYPE, serviceName)
+    // The Ranger PDP server shares one plugin per service among its clients, created with
+    // the service type of the first request, so leave the type to the server, which reads
+    // it from ranger.authz.service.<service>.servicetype. The embedded authorizer reads the
+    // ranger.plugin.spark.* settings for the service type.
+    val serviceType = authorizer match {
+      case _: RangerRemoteAuthorizer => null
+      case _ => SERVICE_TYPE
+    }
+    val ctx = new RangerAccessContext(serviceType, serviceName)
     ctx.setAccessTime(System.currentTimeMillis)
     ctx.setAdditionalInfo(additionalInfo)
     ctx

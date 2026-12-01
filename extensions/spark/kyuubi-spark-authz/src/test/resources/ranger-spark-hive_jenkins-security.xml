@@ -17,6 +17,14 @@
   -->
 <configuration>
   <property>
+    <name>ranger.plugin.spark.service.name</name>
+    <value>conflicting_service</value>
+    <description>
+      Ignored, as the service name that selects this file is kept
+    </description>
+  </property>
+
+  <property>
     <name>ranger.plugin.spark.test.service.config.source</name>
     <value>ranger-spark-hive_jenkins-security.xml</value>
   </property>

@@ -554,11 +554,14 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
     SparkRangerAdminPlugin.initialize()
     val config = SparkRangerAdminPlugin.config
     assert(config.get("xasecure.policymgr.clientssl.truststore") === "/tmp/test-truststore.jks")
-    // ranger-spark-security.xml takes precedence over the other resources
-    assert(config.get("ranger.plugin.spark.test.config.source") === "ranger-spark-security.xml")
-    // and the resources of the service take precedence over the ones of the service type
+    // ranger-spark-policymgr-ssl.xml takes precedence over ranger-spark-security.xml
+    assert(config.get("ranger.plugin.spark.test.config.source") ===
+      "ranger-spark-policymgr-ssl.xml")
+    // and the resources of the service take precedence over the ones of the service type,
+    // except for the service name that selects them
     assert(config.get("ranger.plugin.spark.test.service.config.source") ===
       "ranger-spark-hive_jenkins-security.xml")
+    assert(config.get("ranger.plugin.spark.service.name") === "hive_jenkins")
 
     // a resource on the thread context class loader, e.g. in a user jar, is not read
     val userConfDir = Files.createTempDirectory("ranger-user-conf-")

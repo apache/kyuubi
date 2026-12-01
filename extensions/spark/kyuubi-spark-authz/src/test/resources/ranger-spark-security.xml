@@ -53,7 +53,7 @@
     <name>ranger.plugin.spark.test.config.source</name>
     <value>ranger-spark-security.xml</value>
     <description>
-      Also set in ranger-spark-policymgr-ssl.xml, to verify that this file takes precedence
+      Also set in ranger-spark-policymgr-ssl.xml, which takes precedence
     </description>
   </property>
 
