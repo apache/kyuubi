@@ -478,6 +478,24 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
     assert(getFilterExpr(AccessRequest(table, ugi, OperationType.QUERY, AccessType.SELECT)).isEmpty)
   }
 
+  test("fail fast when ranger.plugin.tag.attr.additional.date.formats is set") {
+    SparkRangerAdminPlugin.initialize()
+    val config = SparkRangerAdminPlugin.config
+    config.set("ranger.plugin.tag.attr.additional.date.formats", "dd.MM.yyyy")
+    try {
+      SparkRangerAdminPlugin.reset()
+      val e = intercept[IllegalArgumentException] {
+        SparkRangerAdminPlugin.initialize()
+      }
+      assert(e.getMessage.startsWith(
+        "ranger.plugin.tag.attr.additional.date.formats is no longer supported"))
+    } finally {
+      config.unset("ranger.plugin.tag.attr.additional.date.formats")
+      SparkRangerAdminPlugin.reset()
+      SparkRangerAdminPlugin.initialize()
+    }
+  }
+
   test("deny accesses when the authorizer returns no result") {
     val properties = new Properties
     properties.setProperty("ranger.authorizer.impl.class", classOf[NoResultAuthorizer].getName)

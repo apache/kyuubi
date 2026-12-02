@@ -72,6 +72,7 @@ object SparkRangerAdminPlugin {
     s"ranger.plugin.$SERVICE_TYPE.authorize.in.single.call"
   final private val KEY_USE_USERGROUPS_FROM_USERSTORE =
     s"ranger.plugin.$SERVICE_TYPE.use.usergroups.from.userstore.enabled"
+  final private val KEY_TAG_ATTR_DATE_FORMATS = "ranger.plugin.tag.attr.additional.date.formats"
 
   final private val REMOTE_AUTHORIZER_CLASS: String = classOf[RangerRemoteAuthorizer].getName
 
@@ -139,6 +140,14 @@ object SparkRangerAdminPlugin {
           "Set ranger.authz.default.use.rangerGroups=true and " +
           "ranger.authz.default.use.only.rangerGroups=true on the Ranger PDP server in " +
           "Ranger PDP mode, or in ranger-spark-security.xml in embedded mode.")
+    }
+    // The Ranger 2.9 authorization API does not forward this setting to the policy engine,
+    // in either mode, which then treats a tag attribute date in another format as expired.
+    if (Option(config.get(KEY_TAG_ATTR_DATE_FORMATS)).exists(_.trim.nonEmpty)) {
+      throw new IllegalArgumentException(
+        s"$KEY_TAG_ATTR_DATE_FORMATS is no longer supported, as the Ranger 2.9 authorization " +
+          "API ignores it. Tag attribute dates must use the yyyy/MM/dd or the Atlas " +
+          "yyyy-MM-dd'T'HH:mm:ss.SSS'Z' format, otherwise Ranger treats them as expired.")
     }
   }
 
