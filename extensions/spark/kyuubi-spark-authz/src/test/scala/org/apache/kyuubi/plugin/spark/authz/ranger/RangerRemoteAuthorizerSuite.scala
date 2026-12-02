@@ -39,7 +39,7 @@ import org.apache.kyuubi.plugin.spark.authz.ranger.AccessType._
  * with the Ranger PDP server url and the Ranger PDP client settings, e.g. the
  * authentication settings, specified as system properties, e.g.
  * {{{
- * mvn test -pl extensions/spark/kyuubi-spark-authz \
+ * build/mvn test -pl extensions/spark/kyuubi-spark-authz -am -Dtest=none \
  *   -DforkMode=never \
  *   -DwildcardSuites=org.apache.kyuubi.plugin.spark.authz.ranger.RangerRemoteAuthorizerSuite \
  *   -Dranger.authz.remote.pdp.url=https://ranger-pdp.org:8585 \

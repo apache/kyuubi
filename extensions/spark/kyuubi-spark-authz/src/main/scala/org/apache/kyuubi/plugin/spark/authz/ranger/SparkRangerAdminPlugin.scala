@@ -518,4 +518,42 @@ object SparkRangerAdminPlugin {
     authorizeVariants(checkInitialized(), req)
       .exists(_.getDecision == AccessDecision.ALLOW)
   }
+
+  /**
+   * The maximum number of accesses in a single call of [[isAccessAllowed(Seq)]], which
+   * bounds the size of a request to the Ranger PDP server.
+   */
+  final private val MAX_ACCESSES_PER_CALL = 1000
+
+  /**
+   * verifying whether the user has any access to each resource, used for filtering the
+   * outputs of SHOW commands. The requests are authorized in single calls instead of one
+   * by one, so that a listing does not make a call per object in Ranger PDP mode. The
+   * requests must be for the same user and must not be uri requests, whose two variants
+   * are authorized as alternatives.
+   */
+  def isAccessAllowed(requests: Seq[AccessRequest]): Seq[Boolean] = {
+    require(
+      !requests.exists(_.resource.objectType == ObjectType.URI),
+      "uri requests are not supported")
+    if (requests.isEmpty) {
+      return Seq.empty
+    }
+    val authorizer = checkInitialized()
+    val user = userInfo(requests.head)
+    val ctx = context()
+    requests.grouped(MAX_ACCESSES_PER_CALL).flatMap { batch =>
+      val accesses = batch.map(toAuthzRequest(_).getAccess).asJava
+      val results = Option(authorizer.authorize(new RangerMultiAuthzRequest(user, accesses, ctx)))
+        .flatMap(multiResult => Option(multiResult.getAccesses))
+        .map(_.asScala.toIndexedSeq)
+        .getOrElse(IndexedSeq.empty)
+      // a missing result means the authorizer could not evaluate the request, which is
+      // denied instead of skipped
+      batch.indices.map { idx =>
+        results.lift(idx).exists(result =>
+          result != null && result.getDecision == AccessDecision.ALLOW)
+      }
+    }.toIndexedSeq
+  }
 }

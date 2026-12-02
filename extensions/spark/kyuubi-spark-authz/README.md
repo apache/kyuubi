@@ -50,5 +50,13 @@ build/mvn clean package -DskipTests -pl :kyuubi-spark-authz_2.12 -am -Dspark.ver
 
 `-Dranger.version=`
 
-The plugin is built on the Ranger 2.9 authorization API, so Ranger 2.9.0 and above are
-the only supported versions.
+- [x] 2.9.x (default)
+- [ ] 2.8.x
+- [ ] 2.7.x
+- [ ] 2.6.x
+- [ ] 2.5.x
+- [ ] 2.4.x
+- [ ] 2.3.x
+- [ ] 2.2.x
+- [ ] 2.1.x
+- [ ] 2.0.x

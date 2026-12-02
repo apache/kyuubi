@@ -79,12 +79,10 @@ PDP mode, is missing.
         <name>ranger.plugin.spark.service.name</name>
         <value>a ranger service name, e.g. a ranger hive service name</value>
     </property>
-
     <property>
         <name>ranger.authz.remote.pdp.url</name>
         <value>ranger pdp server address like https://ranger-pdp.org:8585</value>
     </property>
-
 </configuration>
 ```
 
@@ -102,15 +100,16 @@ trusts the client, so prefer `kerberos` or `jwt` unless only trusted hosts can r
 Ranger PDP server.
 
 ```xml
-<property>
-    <name>ranger.authz.remote.authn.type</name>
-    <value>header</value>
-</property>
-
-<property>
-    <name>ranger.authz.remote.authn.header.X-Forwarded-User</name>
-    <value>the caller, e.g. spark</value>
-</property>
+<configuration>
+    <property>
+        <name>ranger.authz.remote.authn.type</name>
+        <value>header</value>
+    </property>
+    <property>
+        <name>ranger.authz.remote.authn.header.X-Forwarded-User</name>
+        <value>the caller, e.g. spark</value>
+    </property>
+</configuration>
 ```
 
 Configure the Ranger PDP server in `ranger-pdp-site.xml` as well:
@@ -143,10 +142,12 @@ they are: they conflict with the Spark jars, e.g. a `LinkageError` on `javax.ws.
 Set the authorizer implementation to the embedded one in `ranger-spark-security.xml`:
 
 ```xml
-<property>
-    <name>ranger.authorizer.impl.class</name>
-    <value>org.apache.ranger.authz.embedded.RangerEmbeddedAuthorizer</value>
-</property>
+<configuration>
+    <property>
+        <name>ranger.authorizer.impl.class</name>
+        <value>org.apache.ranger.authz.embedded.RangerEmbeddedAuthorizer</value>
+    </property>
+</configuration>
 ```
 
 ### Settings for Connecting Ranger Admin
@@ -169,37 +170,30 @@ locally.
         <name>ranger.plugin.spark.policy.rest.url</name>
         <value>ranger admin address like http://ranger-admin.org:6080</value>
     </property>
-
     <property>
         <name>ranger.plugin.spark.service.name</name>
         <value>a ranger hive service name</value>
     </property>
-
     <property>
         <name>ranger.plugin.spark.policy.cache.dir</name>
         <value>./a ranger hive service name/policycache</value>
     </property>
-
     <property>
         <name>ranger.plugin.spark.policy.pollIntervalMs</name>
         <value>5000</value>
     </property>
-
     <property>
         <name>ranger.plugin.spark.policy.source.impl</name>
         <value>org.apache.ranger.admin.client.RangerAdminRESTClient</value>
     </property>
-
     <property>
         <name>ranger.plugin.spark.policy.rest.client.username</name>
         <value>a user allowed to download the policies of the ranger service</value>
     </property>
-
     <property>
         <name>ranger.plugin.spark.policy.rest.client.password</name>
         <value>the password of the user</value>
     </property>
-
 </configuration>
 ```
 
@@ -208,20 +202,16 @@ locally.
 Macros are supported for using user/group/tag in row filter expressions in both Ranger PDP and embedded modes, introduced in [Ranger 2.3](https://cwiki.apache.org/confluence/display/RANGER/Apache+Ranger+2.3.0+-+Release+Notes). This feature helps significantly simplify row filter expressions by using user/group/tag's attributes instead of explicit conditions. Considering a user with an attribute `born_city` of value `Guangzhou`, the row filter condition as `city='${{USER.born_city}}'` will be transformed to `city='Guangzhou'` in execution plan. More supported macros and usage refer to [RANGER-3605](https://issues.apache.org/jira/browse/RANGER-3605) and [RANGER-3550](https://issues.apache.org/jira/browse/RANGER-3550).
 
 - In Ranger PDP mode, enable the UserStore Enricher on the Ranger PDP server in `ranger-pdp-site.xml` by setting `ranger.authz.default.enable.implicit.userstore.enricher=true` (or `ranger.authz.service.<service>.enable.implicit.userstore.enricher=true` for a single service). Setting `ranger.plugin.spark.enable.implicit.userstore.enricher` in `ranger-spark-security.xml` has no effect in Ranger PDP mode.
-- In embedded mode, add the following configs to `ranger-spark-security.xml` to enable the UserStore Enricher required by macros:
+- In embedded mode, add the following configs to `ranger-spark-security.xml` to enable the UserStore Enricher required by macros, which caches the UserStore in `ranger.plugin.spark.policy.cache.dir`:
 
 ```xml
+<configuration>
     <property>
         <name>ranger.plugin.spark.enable.implicit.userstore.enricher</name>
         <value>true</value>
         <description>Enable UserStoreEnricher for fetching user and group attributes if using macros or scripts in row-filters since Ranger 2.3</description>
     </property>
-
-    <property>
-        <name>ranger.plugin.hive.policy.cache.dir</name>
-        <value>./a ranger hive service name/policycache</value>
-        <description>As Authz plugin reuses hive service def, a policy cache path is required for caching UserStore and Tags for "hive" service def, while "ranger.plugin.spark.policy.cache.dir config" is the path for caching policies in service. </description>
-    </property>    
+</configuration>
 ```
 
 ##### Showing all disallowed privileges
@@ -231,11 +221,13 @@ This setting applies to both the Ranger PDP and embedded modes.
 By default, Authz plugin checks required privileges one by one and throw the first unsatisfied privilege in exception. By setting `ranger.plugin.spark.authorize.in.single.call` to `true`, Authz plugin executes access checks in single call and throws all disallowed privileges in exception message. This setting also reduces the number of authorization requests in Ranger PDP mode.
 
 ```xml
-<property>
-    <name>ranger.plugin.spark.authorize.in.single.call</name>
-    <value>true</value>
-    <description>Enable access checks in single call with all disallowed privileges thrown in exception. Default value is false.</description>
-</property>
+<configuration>
+    <property>
+        <name>ranger.plugin.spark.authorize.in.single.call</name>
+        <value>true</value>
+        <description>Enable access checks in single call with all disallowed privileges thrown in exception. Default value is false.</description>
+    </property>
+</configuration>
 ```
 
 #### ranger-spark-audit.xml
@@ -246,37 +238,30 @@ the PDP server, and this file is not required.
 
 ```xml
 <configuration>
-
     <property>
         <name>xasecure.audit.is.enabled</name>
         <value>true</value>
     </property>
-
     <property>
         <name>xasecure.audit.destination.db</name>
         <value>false</value>
     </property>
-
     <property>
         <name>xasecure.audit.destination.db.jdbc.driver</name>
         <value>com.mysql.jdbc.Driver</value>
     </property>
-
     <property>
         <name>xasecure.audit.destination.db.jdbc.url</name>
         <value>jdbc:mysql://10.171.161.78/ranger</value>
     </property>
-
     <property>
         <name>xasecure.audit.destination.db.password</name>
         <value>rangeradmin</value>
     </property>
-
     <property>
         <name>xasecure.audit.destination.db.user</name>
         <value>rangeradmin</value>
     </property>
-
 </configuration>
 ```
 

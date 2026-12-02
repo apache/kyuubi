@@ -117,9 +117,9 @@ trait RowFilteringTestBase extends KyuubiFunSuite with SparkSessionProvider {
   }
 
   test("row filter applies when the user can only read the table through a view") {
-    val supported = doAs(
-      permViewUser,
-      Try(sql("CREATE OR REPLACE VIEW default.perm_view AS SELECT * FROM default.src")).isSuccess)
+    val supported = doAs(permViewUser) {
+      Try(sql("CREATE OR REPLACE VIEW default.perm_view AS SELECT * FROM default.src")).isSuccess
+    }
     assume(supported, s"view support for '$format' has not been implemented yet")
 
     withCleanTmpResources(Seq((s"default.perm_view", "view"))) {

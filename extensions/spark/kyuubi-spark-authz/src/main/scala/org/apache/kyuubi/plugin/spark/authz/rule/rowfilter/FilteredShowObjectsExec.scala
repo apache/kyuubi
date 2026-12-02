@@ -32,7 +32,16 @@ trait FilteredShowObjectsExec extends V2CommandExec with LeafExecNode {
 }
 
 trait FilteredShowObjectsCheck {
-  def isAllowed(r: InternalRow, ugi: UserGroupInformation): Boolean
+
+  /**
+   * The request to check for a row, or None if the row is shown without a check.
+   */
+  def toAccessRequest(r: InternalRow, ugi: UserGroupInformation): Option[AccessRequest]
+
+  def filter(rows: Array[InternalRow], sc: SparkContext): Array[InternalRow] = {
+    val ugi = AuthZUtils.getAuthzUgi(sc)
+    FilteredShowObjects.filter(rows.toSeq, (r: InternalRow) => toAccessRequest(r, ugi)).toArray
+  }
 }
 
 case class FilteredShowNamespaceExec(result: Array[InternalRow], output: Seq[Attribute])
@@ -42,16 +51,15 @@ case class FilteredShowNamespaceExec(result: Array[InternalRow], output: Seq[Att
 
 object FilteredShowNamespaceExec extends FilteredShowObjectsCheck {
   def apply(delegated: SparkPlan, sc: SparkContext): FilteredShowNamespaceExec = {
-    val result = delegated.executeCollect()
-      .filter(isAllowed(_, AuthZUtils.getAuthzUgi(sc)))
-    new FilteredShowNamespaceExec(result, delegated.output)
+    new FilteredShowNamespaceExec(filter(delegated.executeCollect(), sc), delegated.output)
   }
 
-  override def isAllowed(r: InternalRow, ugi: UserGroupInformation): Boolean = {
+  override def toAccessRequest(
+      r: InternalRow,
+      ugi: UserGroupInformation): Option[AccessRequest] = {
     val database = r.getString(0)
     val resource = AccessResource(ObjectType.DATABASE, database, null, null)
-    val request = AccessRequest(resource, ugi, OperationType.SHOWDATABASES, AccessType.USE)
-    SparkRangerAdminPlugin.isAccessAllowed(request)
+    Some(AccessRequest(resource, ugi, OperationType.SHOWDATABASES, AccessType.USE))
   }
 }
 
@@ -62,22 +70,21 @@ case class FilteredShowTablesExec(result: Array[InternalRow], output: Seq[Attrib
 
 object FilteredShowTablesExec extends FilteredShowObjectsCheck {
   def apply(delegated: SparkPlan, sc: SparkContext): FilteredShowNamespaceExec = {
-    val result = delegated.executeCollect()
-      .filter(isAllowed(_, AuthZUtils.getAuthzUgi(sc)))
-    new FilteredShowNamespaceExec(result, delegated.output)
+    new FilteredShowNamespaceExec(filter(delegated.executeCollect(), sc), delegated.output)
   }
 
-  override def isAllowed(r: InternalRow, ugi: UserGroupInformation): Boolean = {
+  override def toAccessRequest(
+      r: InternalRow,
+      ugi: UserGroupInformation): Option[AccessRequest] = {
     val database = r.getString(0)
     val table = r.getString(1)
     val isTemp = r.getBoolean(2)
     if (FilteredShowTables.isLocalTempView(database, isTemp)) {
-      return true
+      return None
     }
     val objectType = if (isTemp) ObjectType.VIEW else ObjectType.TABLE
     val resource = AccessResource(objectType, database, table, null)
-    val request = AccessRequest(resource, ugi, OperationType.SHOWTABLES, AccessType.USE)
-    SparkRangerAdminPlugin.isAccessAllowed(request)
+    Some(AccessRequest(resource, ugi, OperationType.SHOWTABLES, AccessType.USE))
   }
 }
 
@@ -91,4 +98,20 @@ private[rowfilter] object FilteredShowTables {
    */
   def isLocalTempView(database: String, isTemp: Boolean): Boolean =
     isTemp && (database == null || database.isEmpty)
+}
+
+private[rowfilter] object FilteredShowObjects {
+
+  /**
+   * Keeps the rows that are shown without a check or are allowed. The rows are checked
+   * together, so that a listing does not make a call per row in Ranger PDP mode.
+   */
+  def filter[T](rows: Seq[T], toAccessRequest: T => Option[AccessRequest]): Seq[T] = {
+    val checked = rows.map(toAccessRequest).zipWithIndex.collect {
+      case (Some(request), idx) => (request, idx)
+    }
+    val allowed = SparkRangerAdminPlugin.isAccessAllowed(checked.map(_._1))
+    val denied = checked.map(_._2).zip(allowed).collect { case (idx, false) => idx }.toSet
+    rows.zipWithIndex.collect { case (row, idx) if !denied(idx) => row }
+  }
 }

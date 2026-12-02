@@ -349,9 +349,9 @@ abstract class RangerSparkExtensionSuite extends KyuubiFunSuite
           assert(shownTables(db) === Seq(tempView))
           assert(shownTables("global_temp") === Seq(tempView))
           // so does the extended listing
-          val shownExtendedTables = doAs(
-            bob,
-            sql(s"SHOW TABLE EXTENDED FROM $db LIKE '*'").collect().map(_.getString(1)).toSeq)
+          val shownExtendedTables = doAs(bob) {
+            sql(s"SHOW TABLE EXTENDED FROM $db LIKE '*'").collect().map(_.getString(1)).toSeq
+          }
           assert(shownExtendedTables === Seq(tempView))
           // queries on the local temporary view are still checked against its table
           intercept[AccessControlException](doAs(bob, sql(s"SELECT * FROM $tempView").collect()))
@@ -581,14 +581,13 @@ class InMemoryCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite
   test("row filter and data masking lookup once per scan with batched column masks") {
     val table = s"$defaultDb.src"
     withCleanTmpResources(Seq((table, "table"))) {
-      doAs(
-        admin, {
-          sql(
-            s"CREATE TABLE $table (key int, value1 int, value2 string, value3 string, " +
-              s"value4 date) USING $format")
-          sql(s"INSERT INTO $table VALUES (1, 1, 'hello', 'world1', date '2026-05-20'), " +
-            "(20, 2, 'world', 'world2', date '2025-11-11')")
-        })
+      doAs(admin) {
+        sql(
+          s"CREATE TABLE $table (key int, value1 int, value2 string, value3 string, " +
+            s"value4 date) USING $format")
+        sql(s"INSERT INTO $table VALUES (1, 1, 'hello', 'world1', date '2026-05-20'), " +
+          "(20, 2, 'world', 'world2', date '2025-11-11')")
+      }
 
       SparkRangerAdminPlugin.initialize()
       val props = new Properties
@@ -626,10 +625,10 @@ class InMemoryCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite
         // unmasked/unfiltered self-join shares the per-analysis cache (1 row filter +
         // 1 batched data mask lookup total for the query)
         RecordingEmbeddedAuthorizer.requests.clear()
-        doAs(
-          admin,
+        doAs(admin) {
           assert(sql(s"SELECT a.key, b.key FROM $table a JOIN $table b ON a.key = b.key")
-            .collect().length === 2))
+            .collect().length === 2)
+        }
         val selfJoinReqs = RecordingEmbeddedAuthorizer.requests.asScala.toSeq
         assert(selfJoinReqs.count(r => r.getAccess.getResource.getName == s"database:$defaultDb")
           === 1)
@@ -640,10 +639,10 @@ class InMemoryCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite
         // a subquery is resolved by a nested analysis, which shares the cache of the
         // outer query and runs the post-hoc resolution rules
         RecordingEmbeddedAuthorizer.requests.clear()
-        doAs(
-          admin,
+        doAs(admin) {
           assert(sql(s"SELECT key FROM $table WHERE key IN (SELECT key FROM $table)")
-            .collect().length === 2))
+            .collect().length === 2)
+        }
         val subqueryReqs = RecordingEmbeddedAuthorizer.requests.asScala.toSeq
         assert(subqueryReqs.count(r => r.getAccess.getResource.getName == s"database:$defaultDb")
           === 1)
@@ -996,11 +995,10 @@ class HiveCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {
   test("apply row filters and data masks to the table owner") {
     val table = s"$defaultDb.src"
     withCleanTmpResources(Seq((table, "table"))) {
-      doAs(
-        admin, {
-          sql(s"CREATE TABLE $table (key int, value2 string) USING $format")
-          sql(s"INSERT INTO $table VALUES (1, 'hello'), (20, 'world')")
-        })
+      doAs(admin) {
+        sql(s"CREATE TABLE $table (key int, value2 string) USING $format")
+        sql(s"INSERT INTO $table VALUES (1, 'hello'), (20, 'world')")
+      }
       val tableId = spark.sessionState.sqlParser.parseTableIdentifier(table)
       val meta = spark.sessionState.catalog.getTableMetadata(tableId)
       spark.sessionState.catalog.alterTable(meta.copy(owner = tableOwnerUser))

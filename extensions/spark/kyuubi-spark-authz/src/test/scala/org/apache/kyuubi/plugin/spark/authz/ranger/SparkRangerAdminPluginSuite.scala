@@ -105,6 +105,7 @@ class PropertiesCapturingAuthorizer(properties: Properties)
 
 object RecordingEmbeddedAuthorizer {
   val requests = new ConcurrentLinkedQueue[RangerAuthzRequest]()
+  val multiRequests = new ConcurrentLinkedQueue[RangerMultiAuthzRequest]()
 }
 
 class RecordingEmbeddedAuthorizer(properties: Properties) extends RangerAuthorizer(properties) {
@@ -115,8 +116,10 @@ class RecordingEmbeddedAuthorizer(properties: Properties) extends RangerAuthoriz
     RecordingEmbeddedAuthorizer.requests.add(request)
     delegate.authorize(request)
   }
-  override def authorize(request: RangerMultiAuthzRequest): RangerMultiAuthzResult =
+  override def authorize(request: RangerMultiAuthzRequest): RangerMultiAuthzResult = {
+    RecordingEmbeddedAuthorizer.multiRequests.add(request)
     delegate.authorize(request)
+  }
   override def getResourcePermissions(
       request: RangerResourcePermissionsRequest): RangerResourcePermissions =
     delegate.getResourcePermissions(request)
@@ -303,6 +306,35 @@ class SparkRangerAdminPluginSuite extends KyuubiFunSuite {
       assert(maskExprs("value5").startsWith("concat("))
       // the single column lookup rejects a request for multiple columns
       intercept[AccessControlException](getMaskingExpr(req))
+    }
+  }
+
+  test("check the requests of a listing in batched calls") {
+    SparkRangerAdminPlugin.initialize()
+    val props = new Properties
+    SparkRangerAdminPlugin.config.iterator.asScala
+      .filter(e => e.getKey.startsWith("ranger.") || e.getKey.startsWith("xasecure."))
+      .foreach(e => props.put(e.getKey, e.getValue))
+    props.setProperty("ranger.authorizer.impl.class", classOf[RecordingEmbeddedAuthorizer].getName)
+    withAuthorizer(props) {
+      val ugi = UserGroupInformation.createRemoteUser(bob)
+      // more requests than a single call takes, alternating allowed and denied ones
+      val requests = (0 until 1001).map { idx =>
+        val database = if (idx % 2 == 0) defaultDb else "show_batch_denied_db"
+        AccessRequest(
+          AccessResource(ObjectType.TABLE, database, "src", null),
+          ugi,
+          OperationType.SHOWTABLES,
+          AccessType.USE)
+      }
+      val expected = requests.map(request => isAccessAllowed(request))
+      assert(expected.contains(true) && expected.contains(false))
+      RecordingEmbeddedAuthorizer.requests.clear()
+      RecordingEmbeddedAuthorizer.multiRequests.clear()
+      assert(isAccessAllowed(requests) === expected)
+      assert(RecordingEmbeddedAuthorizer.requests.isEmpty)
+      assert(RecordingEmbeddedAuthorizer.multiRequests.size() === 2)
+      assert(isAccessAllowed(Seq.empty[AccessRequest]).isEmpty)
     }
   }
 

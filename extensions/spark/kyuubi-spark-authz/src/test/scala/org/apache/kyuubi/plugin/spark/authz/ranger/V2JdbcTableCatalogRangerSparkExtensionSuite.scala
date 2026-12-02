@@ -327,10 +327,10 @@ class V2JdbcTableCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSu
       doAs(admin, sql(s"CREATE TABLE $table (id int, name string)"))
       doAs(admin, sql(s"INSERT INTO $table VALUES (1, 'a')"))
       checkAnswer(admin, s"SELECT * FROM $table", Seq(Row(1, "a")))
-      doAs(
-        admin,
+      doAs(admin) {
         assert(sql(s"SHOW TABLES IN $catalogV2").collect().map(_.getString(1))
-          .contains(tableName)))
+          .contains(tableName))
+      }
       doAs(someone, assert(sql(s"SHOW TABLES IN $catalogV2").collect().isEmpty))
       val e = intercept[AccessControlException](
         doAs(someone, sql(s"SELECT id FROM $table").explain()))
