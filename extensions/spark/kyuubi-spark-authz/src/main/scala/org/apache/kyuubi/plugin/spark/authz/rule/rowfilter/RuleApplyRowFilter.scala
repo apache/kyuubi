@@ -44,7 +44,8 @@ case class RuleApplyRowFilter(spark: SparkSession) extends RuleHelper {
       table: Table): LogicalPlan = {
     val are = AccessResource(ObjectType.TABLE, table.database.orNull, table.table, null)
     val art = AccessRequest(are, ugi, QUERY, AccessType.SELECT)
-    val filterExpr = SparkRangerAdminPlugin.getFilterExpr(art).map(parse)
+    val filterExpr =
+      RuleHelper.getOrComputeFilterExpr(art)(SparkRangerAdminPlugin.getFilterExpr(art)).map(parse)
     val filtered = filterExpr.foldLeft(plan)((p, expr) => Filter(expr, RowFilterMarker(p)))
     filtered
   }

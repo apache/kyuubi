@@ -25,7 +25,7 @@ import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.execution.command.{RunnableCommand, ShowColumnsCommand}
 
 import org.apache.kyuubi.plugin.spark.authz.{ObjectType, OperationType}
-import org.apache.kyuubi.plugin.spark.authz.ranger.{AccessRequest, AccessResource, AccessType, SparkRangerAdminPlugin}
+import org.apache.kyuubi.plugin.spark.authz.ranger.{AccessRequest, AccessResource, AccessType}
 import org.apache.kyuubi.plugin.spark.authz.util.{AuthZUtils, WithInternalChildren}
 import org.apache.kyuubi.util.reflect.ReflectUtils._
 
@@ -50,16 +50,19 @@ case class FilteredShowTablesCommand(delegated: RunnableCommand)
 
   private val isExtended = getField[Boolean](delegated, "isExtended")
 
-  override protected def isAllowed(r: Row, ugi: UserGroupInformation): Boolean = {
+  override protected def toAccessRequest(
+      r: Row,
+      ugi: UserGroupInformation): Option[AccessRequest] = {
     val database = r.getString(0)
     val table = r.getString(1)
     val isTemp = r.getBoolean(2)
+    if (FilteredShowTables.isLocalTempView(database, isTemp)) {
+      return None
+    }
     val objectType = if (isTemp) ObjectType.VIEW else ObjectType.TABLE
     val resource = AccessResource(objectType, database, table, null)
     val accessType = if (isExtended) AccessType.SELECT else AccessType.USE
-    val request = AccessRequest(resource, ugi, OperationType.SHOWTABLES, accessType)
-    val result = SparkRangerAdminPlugin.isAccessAllowed(request)
-    result != null && result.getIsAllowed
+    Some(AccessRequest(resource, ugi, OperationType.SHOWTABLES, accessType))
   }
 }
 
@@ -71,10 +74,13 @@ abstract class FilteredShowObjectCommand(delegated: RunnableCommand)
   override def run(spark: SparkSession): Seq[Row] = {
     val rows = delegated.run(spark)
     val ugi = AuthZUtils.getAuthzUgi(spark.sparkContext)
-    rows.filter(r => isAllowed(r, ugi))
+    FilteredShowObjects.filter(rows, (r: Row) => toAccessRequest(r, ugi))
   }
 
-  protected def isAllowed(r: Row, ugi: UserGroupInformation): Boolean
+  /**
+   * The request to check for a row, or None if the row is shown without a check.
+   */
+  protected def toAccessRequest(r: Row, ugi: UserGroupInformation): Option[AccessRequest]
 
   override def withNewChildrenInternal(newChildren: IndexedSeq[LogicalPlan]): LogicalPlan = this
 }
@@ -82,18 +88,18 @@ abstract class FilteredShowObjectCommand(delegated: RunnableCommand)
 case class FilteredShowFunctionsCommand(delegated: RunnableCommand)
   extends FilteredShowObjectCommand(delegated) with WithInternalChildren {
 
-  override protected def isAllowed(r: Row, ugi: UserGroupInformation): Boolean = {
+  override protected def toAccessRequest(
+      r: Row,
+      ugi: UserGroupInformation): Option[AccessRequest] = {
     val functionName = r.getString(0)
     val items = functionName.split("\\.", 2)
-    // the system functions return true
+    // the system functions are shown without a check
     if (items.length == 1) {
-      return true
+      return None
     }
 
     val resource = AccessResource(ObjectType.FUNCTION, items(0), items(1), null)
-    val request = AccessRequest(resource, ugi, OperationType.SHOWFUNCTIONS, AccessType.USE)
-    val result = SparkRangerAdminPlugin.isAccessAllowed(request)
-    result != null && result.getIsAllowed
+    Some(AccessRequest(resource, ugi, OperationType.SHOWFUNCTIONS, AccessType.USE))
   }
 }
 
@@ -106,14 +112,15 @@ case class FilteredShowColumnsCommand(delegated: RunnableCommand)
     val rows = delegated.run(spark)
     val table = delegated.asInstanceOf[ShowColumnsCommand].tableName
     val ugi = AuthZUtils.getAuthzUgi(spark.sparkContext)
-    rows.filter(f =>
-      isAllowed(Row(table.database.orNull, table.table, f.getString(0)), ugi))
+    FilteredShowObjects.filter(
+      rows,
+      (f: Row) => toAccessRequest(Row(table.database.orNull, table.table, f.getString(0)), ugi))
   }
 
-  override protected def isAllowed(r: Row, ugi: UserGroupInformation): Boolean = {
+  override protected def toAccessRequest(
+      r: Row,
+      ugi: UserGroupInformation): Option[AccessRequest] = {
     val resource = AccessResource(ObjectType.COLUMN, r.getString(0), r.getString(1), r.getString(2))
-    val request = AccessRequest(resource, ugi, OperationType.SHOWCOLUMNS, AccessType.USE)
-    val result = SparkRangerAdminPlugin.isAccessAllowed(request)
-    result != null && result.getIsAllowed
+    Some(AccessRequest(resource, ugi, OperationType.SHOWCOLUMNS, AccessType.USE))
   }
 }

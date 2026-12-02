@@ -19,7 +19,9 @@ package org.apache.kyuubi.plugin.spark.authz.ranger
 
 import java.lang.reflect.UndeclaredThrowableException
 import java.nio.file.Path
+import java.util.Properties
 
+import scala.collection.JavaConverters._
 import scala.util.Try
 
 import org.apache.hadoop.security.UserGroupInformation
@@ -140,10 +142,10 @@ abstract class RangerSparkExtensionSuite extends KyuubiFunSuite
     val singleCallConfig =
       s"ranger.plugin.${SparkRangerAdminPlugin.getServiceType}.authorize.in.single.call"
     try {
-      SparkRangerAdminPlugin.getRangerConf.setBoolean(singleCallConfig, true)
+      SparkRangerAdminPlugin.config.setBoolean(singleCallConfig, true)
       f
     } finally {
-      SparkRangerAdminPlugin.getRangerConf.setBoolean(singleCallConfig, false)
+      SparkRangerAdminPlugin.config.setBoolean(singleCallConfig, false)
     }
   }
 
@@ -325,6 +327,36 @@ abstract class RangerSparkExtensionSuite extends KyuubiFunSuite
       doAs(bob, assert(sql(s"show tables from $db").collect().length === 0))
       doAs(invisibleUser, assert(sql(s"show tables from $db").collect().length === 0))
       doAs(invisibleUser, assert(sql(s"show tables from $db").limit(1).isEmpty))
+    }
+  }
+
+  test("show tables lists the local temporary views of the session") {
+    val db = "default2"
+    val table = "src"
+    val tempView = "show_tables_temp_view"
+    val globalTempView = "show_tables_global_temp_view"
+    withCleanTmpResources(Seq((s"$db.$table", "table"), (s"$db", "database"))) {
+      doAs(admin, sql(s"CREATE DATABASE IF NOT EXISTS $db"))
+      doAs(admin, sql(s"CREATE TABLE IF NOT EXISTS $db.$table (key int) USING $format"))
+      withTempView(tempView) {
+        withGlobalTempView(globalTempView) {
+          doAs(admin, sql(s"CREATE TEMPORARY VIEW $tempView AS SELECT * FROM $db.$table"))
+          doAs(admin, sql(s"CREATE GLOBAL TEMPORARY VIEW $globalTempView AS SELECT 1"))
+          // the local temporary view is listed without a check, while the table and
+          // the global temporary view are still checked
+          def shownTables(namespace: String): Seq[String] =
+            doAs(bob, sql(s"SHOW TABLES FROM $namespace").collect().map(_.getString(1)).toSeq)
+          assert(shownTables(db) === Seq(tempView))
+          assert(shownTables("global_temp") === Seq(tempView))
+          // so does the extended listing
+          val shownExtendedTables = doAs(bob) {
+            sql(s"SHOW TABLE EXTENDED FROM $db LIKE '*'").collect().map(_.getString(1)).toSeq
+          }
+          assert(shownExtendedTables === Seq(tempView))
+          // queries on the local temporary view are still checked against its table
+          intercept[AccessControlException](doAs(bob, sql(s"SELECT * FROM $tempView").collect()))
+        }
+      }
     }
   }
 
@@ -545,6 +577,106 @@ abstract class RangerSparkExtensionSuite extends KyuubiFunSuite
 
 class InMemoryCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {
   override protected val catalogImpl: String = "in-memory"
+
+  test("row filter and data masking lookup once per scan with batched column masks") {
+    val table = s"$defaultDb.src"
+    withCleanTmpResources(Seq((table, "table"))) {
+      doAs(admin) {
+        sql(
+          s"CREATE TABLE $table (key int, value1 int, value2 string, value3 string, " +
+            s"value4 date) USING $format")
+        sql(s"INSERT INTO $table VALUES (1, 1, 'hello', 'world1', date '2026-05-20'), " +
+          "(20, 2, 'world', 'world2', date '2025-11-11')")
+      }
+
+      SparkRangerAdminPlugin.initialize()
+      val props = new Properties
+      SparkRangerAdminPlugin.config.iterator.asScala
+        .filter(e => e.getKey.startsWith("ranger.") || e.getKey.startsWith("xasecure."))
+        .foreach(e => props.put(e.getKey, e.getValue))
+      props.setProperty(
+        "ranger.authorizer.impl.class",
+        classOf[RecordingEmbeddedAuthorizer].getName)
+      try {
+        SparkRangerAdminPlugin.reset()
+        SparkRangerAdminPlugin.initialize(props)
+
+        // admin has neither a row filter nor any data masks on default.src; resolution
+        // passes must still query Ranger only once for the row filter and once (batched)
+        // for all 5 columns
+        RecordingEmbeddedAuthorizer.requests.clear()
+        doAs(admin, assert(sql(s"SELECT * FROM $table").collect().length === 2))
+        val adminReqs = RecordingEmbeddedAuthorizer.requests.asScala.toSeq
+        val adminRowFilterReqs = adminReqs.filter { r =>
+          r.getAccess.getResource.getName == s"database:$defaultDb" &&
+          Option(r.getAccess.getResource.getSubResources)
+            .exists(_.asScala.toSet == Set("table:src"))
+        }
+        val adminMaskReqs = adminReqs.filter { r =>
+          r.getAccess.getResource.getName == s"table:$defaultDb/src" &&
+          Option(r.getAccess.getResource.getSubResources)
+            .exists(_.asScala.exists(_.startsWith("column:")))
+        }
+        assert(adminRowFilterReqs.size === 1)
+        assert(adminMaskReqs.size === 1)
+        assert(adminMaskReqs.head.getAccess.getResource.getSubResources.asScala.toSet ===
+          Set("column:key", "column:value1", "column:value2", "column:value3", "column:value4"))
+
+        // unmasked/unfiltered self-join shares the per-analysis cache (1 row filter +
+        // 1 batched data mask lookup total for the query)
+        RecordingEmbeddedAuthorizer.requests.clear()
+        doAs(admin) {
+          assert(sql(s"SELECT a.key, b.key FROM $table a JOIN $table b ON a.key = b.key")
+            .collect().length === 2)
+        }
+        val selfJoinReqs = RecordingEmbeddedAuthorizer.requests.asScala.toSeq
+        assert(selfJoinReqs.count(r => r.getAccess.getResource.getName == s"database:$defaultDb")
+          === 1)
+        assert(selfJoinReqs.count(r =>
+          r.getAccess.getResource.getName == s"table:$defaultDb/src" &&
+            Option(r.getAccess.getResource.getSubResources).exists(_.asScala.nonEmpty)) === 1)
+
+        // a subquery is resolved by a nested analysis, which shares the cache of the
+        // outer query and runs the post-hoc resolution rules
+        RecordingEmbeddedAuthorizer.requests.clear()
+        doAs(admin) {
+          assert(sql(s"SELECT key FROM $table WHERE key IN (SELECT key FROM $table)")
+            .collect().length === 2)
+        }
+        val subqueryReqs = RecordingEmbeddedAuthorizer.requests.asScala.toSeq
+        assert(subqueryReqs.count(r => r.getAccess.getResource.getName == s"database:$defaultDb")
+          === 1)
+        assert(subqueryReqs.count(r =>
+          r.getAccess.getResource.getName == s"table:$defaultDb/src" &&
+            Option(r.getAccess.getResource.getSubResources).exists(_.asScala.nonEmpty)) === 1)
+
+        // a subsequent query on the same thread must not reuse the previous query's cache,
+        // even after an AnalysisException aborts the previous analysis
+        intercept[Exception](doAs(admin, sql(s"SELECT missing_col FROM $table").collect()))
+        RecordingEmbeddedAuthorizer.requests.clear()
+        doAs(admin, assert(sql(s"SELECT key FROM $table").collect().length === 2))
+        val nextQueryReqs = RecordingEmbeddedAuthorizer.requests.asScala.toSeq
+        assert(nextQueryReqs.count(r => r.getAccess.getResource.getName == s"database:$defaultDb")
+          === 1)
+        assert(nextQueryReqs.count(r =>
+          r.getAccess.getResource.getName == s"table:$defaultDb/src" &&
+            Option(r.getAccess.getResource.getSubResources).exists(_.asScala.nonEmpty)) === 1)
+
+        // bob has both a row filter (key < 20) and data masks on value1..value4
+        RecordingEmbeddedAuthorizer.requests.clear()
+        val bobRows = doAs(bob, sql(s"SELECT key, value2 FROM $table").collect())
+        assert(bobRows === Array(Row(1, "xxxxx")))
+        val bobReqs = RecordingEmbeddedAuthorizer.requests.asScala.toSeq
+        assert(bobReqs.count(r => r.getAccess.getResource.getName == s"database:$defaultDb") === 1)
+        assert(bobReqs.count(r =>
+          r.getAccess.getResource.getName == s"table:$defaultDb/src" &&
+            Option(r.getAccess.getResource.getSubResources).exists(_.asScala.nonEmpty)) === 1)
+      } finally {
+        SparkRangerAdminPlugin.reset()
+        SparkRangerAdminPlugin.initialize()
+      }
+    }
+  }
 }
 
 class HiveCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {
@@ -857,6 +989,22 @@ class HiveCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {
           val e = intercept[AccessControlException](sql(select).collect())
           assert(e.getMessage === errorMessage("select", s"$db/$table/key"))
         })
+    }
+  }
+
+  test("apply row filters and data masks to the table owner") {
+    val table = s"$defaultDb.src"
+    withCleanTmpResources(Seq((table, "table"))) {
+      doAs(admin) {
+        sql(s"CREATE TABLE $table (key int, value2 string) USING $format")
+        sql(s"INSERT INTO $table VALUES (1, 'hello'), (20, 'world')")
+      }
+      val tableId = spark.sessionState.sqlParser.parseTableIdentifier(table)
+      val meta = spark.sessionState.catalog.getTableMetadata(tableId)
+      spark.sessionState.catalog.alterTable(meta.copy(owner = tableOwnerUser))
+      // the owner is allowed by the {OWNER} variable, which the row filter and
+      // data mask lookups do not resolve
+      checkAnswer(tableOwnerUser, s"SELECT key, value2 FROM $table", Seq(Row(1, "xxxxx")))
     }
   }
 

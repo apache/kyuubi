@@ -21,7 +21,6 @@ import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.expressions.Alias
 import org.apache.spark.sql.catalyst.plans.logical.{LogicalPlan, Project}
 
-import org.apache.kyuubi.plugin.spark.authz.ObjectType
 import org.apache.kyuubi.plugin.spark.authz.OperationType.QUERY
 import org.apache.kyuubi.plugin.spark.authz.ranger._
 import org.apache.kyuubi.plugin.spark.authz.rule.RuleHelper
@@ -32,7 +31,7 @@ import org.apache.kyuubi.plugin.spark.authz.serde._
  *
  * Step1: RuleApplyDataMaskingStage0
  *   - lookup the full plan for supported scans
- *   - once found, get masker configuration from external column by column
+ *   - once found, get masker configurations for all output columns of the table in one batch call
  *   - use spark sql parser to generate an unresolved expression for each masker
  *   - add a projection with new output on the right top of the original scan if the output has
  *     changed
@@ -59,12 +58,18 @@ case class RuleApplyDataMaskingStage0(spark: SparkSession) extends RuleHelper {
   private def applyMasking(
       plan: LogicalPlan,
       table: Table): LogicalPlan = {
+    if (plan.output.isEmpty) {
+      return plan
+    }
+    val are = AccessResource.forColumns(
+      table.database.orNull,
+      table.table,
+      plan.output.map(_.name))
+    val art = AccessRequest(are, ugi, QUERY, AccessType.SELECT)
+    val maskExprs =
+      RuleHelper.getOrComputeMaskingExprs(art)(SparkRangerAdminPlugin.getMaskingExprs(art))
     val newOutput = plan.output.map { attr =>
-      val are =
-        AccessResource(ObjectType.COLUMN, table.database.orNull, table.table, attr.name)
-      val art = AccessRequest(are, ugi, QUERY, AccessType.SELECT)
-      val maskExprStr = SparkRangerAdminPlugin.getMaskingExpr(art)
-      maskExprStr.map(parse).map(Alias(_, attr.name)()).getOrElse(attr)
+      maskExprs.get(attr.name).map(parse).map(Alias(_, attr.name)()).getOrElse(attr)
     }
     if (newOutput == plan.output) {
       plan
