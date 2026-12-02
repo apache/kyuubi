@@ -84,17 +84,17 @@ The available `ranger.version`s are shown in the following table. The plugin is 
 Ranger authorization API introduced in Ranger 2.9.0, so use Kyuubi 1.12 or earlier for older
 Ranger versions.
 
-| Ranger Version | Supported |      Remark       |
-|:--------------:|:---------:|:-----------------:|
-|     2.9.x      |     √     |         -         |
-|     2.8.x      |     x     |         -         |
-|     2.7.x      |     x     |         -         |
-|     2.6.x      |     x     | removed in 1.13.0 |
-|     2.5.x      |     x     | removed in 1.13.0 |
-|     2.4.x      |     x     | removed in 1.13.0 |
-|     2.3.x      |     x     | removed in 1.13.0 |
-|     2.2.x      |     x     | removed in 1.13.0 |
-|     2.1.x      |     x     | removed in 1.13.0 |
+| Ranger Version | Supported | Remark |
+|:--------------:|:---------:|:------:|
+|     2.9.x      |     √     |   -    |
+|     2.8.x      |     x     |   -    |
+|     2.7.x      |     x     |   -    |
+|     2.6.x      |     x     |   -    |
+|     2.5.x      |     x     |   -    |
+|     2.4.x      |     x     |   -    |
+|     2.3.x      |     x     |   -    |
+|     2.2.x      |     x     |   -    |
+|     2.1.x      |     x     |   -    |
 
 ## Test with ScalaTest Maven plugin
 
