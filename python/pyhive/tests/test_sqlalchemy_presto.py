@@ -6,10 +6,12 @@ from builtins import str
 
 import sqlalchemy
 
+from pyhive.sqlalchemy_presto import PrestoDialect
 from pyhive.tests.sqlalchemy_test_case import SqlAlchemyTestCase
 from pyhive.tests.sqlalchemy_test_case import with_engine_connection
 from sqlalchemy import types
 from sqlalchemy.engine import create_engine
+from sqlalchemy.engine.default import DefaultDialect
 from sqlalchemy.schema import Column
 from sqlalchemy.schema import MetaData
 from sqlalchemy.schema import Table
@@ -130,3 +132,6 @@ class TestSqlAlchemyPresto(unittest.TestCase, SqlAlchemyTestCase):
             self.assertNotIn("one_row_complex", view_names)
             self.assertNotIn("many_rows", view_names)
             self.assertNotIn("THIS_TABLE_DOES_not_exist", view_names)
+
+    def test_colspecs_not_shared_with_default_dialect(self):
+        self.assertIsNot(PrestoDialect.colspecs, DefaultDialect.colspecs)
