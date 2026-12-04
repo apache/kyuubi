@@ -1359,6 +1359,35 @@
                     <artifactId>maven-antrun-plugin</artifactId>
                     <executions>
                         <execution>
+                            <id>prepare-shaded-source-licenses</id>
+                            <goals>
+                                <goal>run</goal>
+                            </goals>
+                            <phase>process-classes</phase>
+                            <configuration>
+                                <target>
+                                    <property name="binary.license.heading" value="(?:This project bundles some components that are licensed under the|This binary artifact contains)\b"></property>
+                                    <fileset dir="${project.basedir}/src/main/resources/META-INF" erroronmissingdir="false" id="module.licenses" includes="LICENSE,NOTICE">
+                                        <containsregexp expression="^${binary.license.heading}"></containsregexp>
+                                    </fileset>
+                                    <!-- Restore the full files for the main JAR even on incremental builds. -->
+                                    <copy overwrite="true" todir="${project.build.outputDirectory}/META-INF">
+                                        <fileset refid="module.licenses"></fileset>
+                                    </copy>
+                                    <!-- Maven uses this shared directory for the source and test JARs. -->
+                                    <copy encoding="UTF-8" overwrite="true" todir="${project.build.directory}/maven-shared-archive-resources/META-INF">
+                                        <fileset refid="module.licenses"></fileset>
+                                        <filterchain>
+                                            <tokenfilter>
+                                                <filetokenizer></filetokenizer>
+                                                <replaceregex flags="s" pattern="\R+-+\R+${binary.license.heading}.*" replace="&#xA;"></replaceregex>
+                                            </tokenfilter>
+                                        </filterchain>
+                                    </copy>
+                                </target>
+                            </configuration>
+                        </execution>
+                        <execution>
                             <id>create-tmp-dir</id>
                             <goals>
                                 <goal>run</goal>
