@@ -70,6 +70,24 @@ class SparkProcessBuilder(
 
   override def mainClass: String = "org.apache.kyuubi.engine.spark.SparkSQLEngine"
 
+  /** The process environment used to detect an in-cluster Kubernetes, overridable in tests. */
+  private[spark] def kubernetesEnv: Map[String, String] = sys.env
+
+  /**
+   * The `spark.master` derived from the in-cluster Kubernetes environment, which is available
+   * only when both KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT are defined.
+   */
+  private[spark] def kubernetesMasterUrlFromEnv(): Option[String] = {
+    (kubernetesEnv.get(KUBERNETES_SERVICE_HOST), kubernetesEnv.get(KUBERNETES_SERVICE_PORT)) match {
+      case (Some(kubernetesServiceHost), Some(kubernetesServicePort)) =>
+        // According to "https://kubernetes.io/docs/concepts/architecture/control-plane-
+        // node-communication/#node-to-control-plane", the API server is configured to listen
+        // for remote connections on a secure HTTPS port (typically 443), so we set https here.
+        Some(s"k8s://https://${kubernetesServiceHost}:${kubernetesServicePort}")
+      case _ => None
+    }
+  }
+
   /**
    * Add `spark.master` if KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT
    * are defined. So we can deploy spark on kubernetes without setting `spark.master`
@@ -78,17 +96,8 @@ class SparkProcessBuilder(
    */
   override protected def completeMasterUrl(conf: KyuubiConf): Unit = {
     try {
-      (
-        clusterManager(),
-        sys.env.get(KUBERNETES_SERVICE_HOST),
-        sys.env.get(KUBERNETES_SERVICE_PORT)) match {
-        case (None, Some(kubernetesServiceHost), Some(kubernetesServicePort)) =>
-          // According to "https://kubernetes.io/docs/concepts/architecture/control-plane-
-          // node-communication/#node-to-control-plane", the API server is configured to listen
-          // for remote connections on a secure HTTPS port (typically 443), so we set https here.
-          val masterURL = s"k8s://https://${kubernetesServiceHost}:${kubernetesServicePort}"
-          conf.set(MASTER_KEY, masterURL)
-        case _ =>
+      if (clusterManager().isEmpty) {
+        kubernetesMasterUrlFromEnv().foreach(conf.set(MASTER_KEY, _))
       }
     } catch {
       case e: Exception =>
