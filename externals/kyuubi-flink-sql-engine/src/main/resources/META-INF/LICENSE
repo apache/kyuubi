@@ -222,3 +222,15 @@ org.apache.hive:hive-service-rpc
 org.apache.thrift:fb303
 org.apache.thrift:libthrift
 org.apache.zookeeper:zookeeper
+
+BSD License
+-----------
+com.fasterxml.jackson.core:jackson-core (bigint in FastDoubleParser, BSD-2-Clause, see META-INF/FastDoubleParser-LICENSE)
+
+MIT License
+-----------
+com.fasterxml.jackson.core:jackson-core (FastDoubleParser 2.0.1 and fast_float, see META-INF/FastDoubleParser-LICENSE)
+
+Boost Software License 1.0
+--------------------------
+com.fasterxml.jackson.core:jackson-core (fast_double_parser in FastDoubleParser, see META-INF/FastDoubleParser-LICENSE)

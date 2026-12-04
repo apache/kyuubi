@@ -102,3 +102,7 @@ Copyright 2006-2010 The Apache Software Foundation.
 
 Apache Zookeeper
 Copyright 2009-2019 The Apache Software Foundation.
+
+Jackson Core includes FastDoubleParser.
+Copyright © 2023 Werner Randelshofer, Switzerland. MIT License.
+See META-INF/FastDoubleParser-NOTICE for the component attributions.

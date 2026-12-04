@@ -262,3 +262,9 @@ com.google.protobuf:protobuf-java-util
 MIT license
 --------------------------
 org.codehaus.mojo:animal-sniffer-annotations
+org.checkerframework:checker-qual
+
+Netty includes Webbit under BSD-3-Clause and code from SLF4J (QOS.ch),
+libdivsufsort, jfastlz and jbzip2 under MIT.
+The corresponding copyright notices and license texts are in META-INF/
+as LICENSE-BSD-*.txt and LICENSE-MIT-*.txt.

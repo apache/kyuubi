@@ -32,7 +32,7 @@ Copyright 2014 and onwards The Apache Software Foundation.
 
 --------------------------------------------------------------------------------
 
-This binary artifact contains Apache Commons Codec
+This artifact contains Apache Commons Codec
 
 Apache Commons Codec
 Copyright 2002-2020 The Apache Software Foundation
@@ -51,7 +51,7 @@ Copyright 2002-2020 The Apache Software Foundation
 
 --------------------------------------------------------------------------------
 
-This binary artifact contains
+This artifact contains
 
 Guava
 License: Apache License, 2.0
@@ -86,7 +86,7 @@ Copyright 2016-2019 The Apache Software Foundation
 
 --------------------------------------------------------------------------------
 
-This binary artifact contains Jackson JSON processor
+This artifact contains Jackson JSON processor
 
 Jackson is a high-performance, Free/Open Source JSON processing library.
 It was originally written by Tatu Saloranta (tatu.saloranta@iki.fi), and has
@@ -103,3 +103,9 @@ To find the details that apply to this artifact see the accompanying LICENSE fil
 A list of contributors may be found from CREDITS(-2.x) file, which is included
 in some artifacts (usually source distributions); but is always available
 from the source code management (SCM) system project uses.
+
+--------------------------------------------------------------------------------
+
+This binary artifact contains FastDoubleParser as part of Jackson Core.
+Copyright © 2023 Werner Randelshofer, Switzerland.
+See META-INF/FastDoubleParser-NOTICE for its third-party attributions.
