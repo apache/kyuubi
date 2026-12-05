@@ -42,6 +42,19 @@ object KubernetesUtils extends Logging {
   final val EXECUTOR_POD_NAME_PREFIX_MAX_LENGTH =
     maxExecutorPodNamePrefixLength(KUBERNETES_NAMESPACE.defaultValStr)
 
+  final private val SPARK_MASTER_URL_PREFIX = "k8s://"
+  final private val DEFAULT_MASTER_URL_SCHEME = "https://"
+
+  /**
+   * Convert the Kubernetes master address to the URL form accepted by the fabric8 client.
+   * Users commonly reuse the Spark style `k8s://` master, which fabric8 would otherwise parse
+   * as the host `k8s`. Like Spark, a master without a scheme is resolved as `https`.
+   */
+  def normalizeMasterUrl(master: String): String = {
+    val url = master.stripPrefix(SPARK_MASTER_URL_PREFIX)
+    if (url.contains("://")) url else DEFAULT_MASTER_URL_SCHEME + url
+  }
+
   def buildKubernetesClient(conf: KyuubiConf): Option[KubernetesClient] = {
     val master = conf.get(KUBERNETES_MASTER)
     val namespace = conf.get(KUBERNETES_NAMESPACE)
@@ -76,7 +89,7 @@ object KubernetesUtils extends Logging {
     val config = new ConfigBuilder(autoConfigure(kubeContext.orNull))
       .withApiVersion("v1")
       .withOption(master) { (master, configBuilder) =>
-        configBuilder.withMasterUrl(master)
+        configBuilder.withMasterUrl(normalizeMasterUrl(master))
       }.withNamespace(namespace)
       .withTrustCerts(conf.get(KUBERNETES_TRUST_CERTIFICATES))
       .withOption(oauthTokenValue) { (token, configBuilder) =>
