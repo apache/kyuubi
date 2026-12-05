@@ -25,6 +25,7 @@ import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.{InternalRow, TableIdentifier}
 import org.apache.spark.sql.catalyst.catalog.CatalogTable
 import org.apache.spark.sql.catalyst.expressions.Expression
+import org.apache.spark.sql.catalyst.parser.ParseException
 import org.apache.spark.sql.catalyst.plans.logical.{LogicalPlan, SubqueryAlias}
 import org.apache.spark.sql.connector.catalog.{Identifier, Table => V2Table}
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation
@@ -202,7 +203,22 @@ class ExpressionSeqTableExtractor extends TableExtractor {
     val expressions = v1.asInstanceOf[Seq[Expression]]
     // Iceberg will rearrange the parameters according to the parameter order
     // defined in the procedure, where the table parameters are currently always the first.
-    lookupExtractor[StringTableExtractor].apply(spark, expressions.head.toString())
+    val tableName = expressions.head.toString()
+    // Procedures parse the table argument as a quote-aware multipart identifier, so do the same
+    // to authorize the table that the procedure actually touches.
+    val nameParts = try {
+      spark.sessionState.sqlParser.parseMultipartIdentifier(tableName)
+    } catch {
+      case _: ParseException => Seq.empty[String]
+    }
+    nameParts match {
+      case Seq(tblName) => Some(Table(None, None, tblName, None))
+      case Seq(dbName, tblName) => Some(Table(None, Some(dbName), tblName, None))
+      case Seq(catalogName, dbName, tblName) =>
+        Some(Table(Some(catalogName), Some(dbName), tblName, None))
+      // Not a parsable 1-3 part identifier, keep the previous plain "." splitting
+      case _ => lookupExtractor[StringTableExtractor].apply(spark, tableName)
+    }
   }
 }
 
