@@ -43,6 +43,9 @@ Copyright 2011-2017 The Apache Software Foundation
 Curator Recipes
 Copyright 2011-2017 The Apache Software Foundation
 
-org.scala-lang:scala-library
-Copyright (c) 2002-2022 EPFL
-Copyright (c) 2011-2022 Lightbend, Inc.
+Scala
+See the Scala project attribution in NOTICE at the root of this JAR.
+
+Jackson Core includes FastDoubleParser.
+Copyright © 2023 Werner Randelshofer, Switzerland. MIT License.
+See META-INF/FastDoubleParser-NOTICE for the component attributions.

@@ -199,6 +199,10 @@ It was originally written by Tatu Saloranta (tatu.saloranta@iki.fi), and has
 been in development since 2007.
 It is currently developed by a community of developers.
 
+## Copyright
+
+Copyright 2007-, Tatu Saloranta (tatu.saloranta@iki.fi)
+
 ## Licensing
 
 Jackson 2.x core and extension components are licensed under Apache License 2.0
@@ -209,6 +213,26 @@ To find the details that apply to this artifact see the accompanying LICENSE fil
 A list of contributors may be found from CREDITS(-2.x) file, which is included
 in some artifacts (usually source distributions); but is always available
 from the source code management (SCM) system project uses.
+
+## FastDoubleParser
+
+jackson-core bundles a shaded copy of FastDoubleParser <https://github.com/wrandelshofer/FastDoubleParser>.
+That code is available under an MIT license <https://github.com/wrandelshofer/FastDoubleParser/blob/main/LICENSE>
+under the following copyright.
+
+Copyright © 2023 Werner Randelshofer, Switzerland. MIT License.
+
+# FastDoubleParser
+
+## Copyright
+
+Copyright © 2024 Werner Randelshofer, Switzerland.
+
+fast_double_parser, Copyright (c) 2022 Daniel Lemire. BSL License.
+
+fast_float, Copyright (c) 2021 The fast_float authors. MIT License.
+
+bigint, Copyright 2020 Tim Buktu. 2-clause BSD License.
 
 # Jackson JSON processor
 
@@ -799,6 +823,12 @@ Copyright (c) 2015. SmartBear Software Inc.
 Swagger Core - swagger-models  is licensed under Apache 2.0 license.
 Copy of the Apache 2.0 license can be found in `LICENSE` file.
 
+swagger-ui
+Copyright 2020-2021 SmartBear Software Inc.
+
+swagger-js/swagger-client
+Copyright 2020-2021 SmartBear Software Inc.
+
 
                             The Netty Project
                             =================
@@ -1063,3 +1093,11 @@ which can be obtained at:
     * license/LICENSE.kafka.txt (Apache License 2.0)
   * HOMEPAGE:
     * https://github.com/apache/kafka
+
+Scala
+Copyright (c) 2002-2024 EPFL
+Copyright (c) 2011-2024 Lightbend, Inc.
+
+Scala includes software developed at
+LAMP/EPFL (https://lamp.epfl.ch/) and
+Lightbend, Inc. (https://www.lightbend.com/).
