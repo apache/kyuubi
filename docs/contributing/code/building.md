@@ -72,6 +72,7 @@ Since v1.1.0, Kyuubi support building with different Spark profiles,
 | -Pspark-4.0 |         | 1.10.0 |         |
 | -Pspark-4.1 |         | 1.11.0 |         |
 | -Pspark-4.2 |         | 1.12.0 |         |
+| -Pspark-4.3 |         | 1.13.0 |         |
 
 ## Building Kyuubi Against Different Scala Versions
 
