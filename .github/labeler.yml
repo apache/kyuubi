@@ -49,7 +49,7 @@
       - '*.md'
       - 'conf/**/*'
       - 'docs/**/*'
-      - 'readthedocs.yml'
+      - '.readthedocs.yaml'
 
 "kind:infra":
   - changed-files:
