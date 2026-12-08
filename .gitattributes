@@ -20,9 +20,6 @@
 .readthedocs.yaml export-ignore
 _config.yml export-ignore
 codecov.yml export-ignore
-licenses-binary/ export-ignore
-LICENSE-binary export-ignore
-NOTICE-binary export-ignore
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.java text eol=lf

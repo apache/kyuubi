@@ -415,6 +415,25 @@ if [[ -f $"$KYUUBI_HOME/LICENSE-binary" ]]; then
   cp "$KYUUBI_HOME/LICENSE-binary" "$DISTDIR/LICENSE"
   cp -r "$KYUUBI_HOME/licenses-binary" "$DISTDIR/licenses"
   cp "$KYUUBI_HOME/NOTICE-binary" "$DISTDIR/NOTICE"
+  (
+    SCALA_LIBRARY_JARS=("$DISTDIR"/jars/scala-library-*.jar)
+    if [[ ${#SCALA_LIBRARY_JARS[@]} -ne 1 || ! -f "${SCALA_LIBRARY_JARS[0]}" ]]; then
+      echo "Expected one scala-library JAR in $DISTDIR/jars" >&2
+      exit 1
+    fi
+
+    SCALA_NOTICE_DIR=$(mktemp -d)
+    trap 'rm -rf "$SCALA_NOTICE_DIR"' EXIT
+    cd "$SCALA_NOTICE_DIR"
+    "$JAVA_HOME/bin/jar" xf "${SCALA_LIBRARY_JARS[0]}" NOTICE
+    # Scala's attribution precedes the license boilerplate in its NOTICE.
+    if ! grep -q '^Licensed under the Apache License' NOTICE; then
+      echo "Unexpected NOTICE format in ${SCALA_LIBRARY_JARS[0]}" >&2
+      exit 1
+    fi
+    printf '\n'
+    sed '/^Licensed under the Apache License/,$d' NOTICE
+  ) >> "$DISTDIR/NOTICE"
 fi
 
 cp -r "$KYUUBI_HOME/bin" "$DISTDIR"

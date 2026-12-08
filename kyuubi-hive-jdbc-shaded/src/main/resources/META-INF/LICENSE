@@ -203,8 +203,6 @@
 
 ------------------------------------------------------------------------------------
 
-This project bundles some components that are licensed under the
-
 Apache License Version 2.0
 --------------------------
 org.apache.hive:hive-service-rpc
@@ -224,3 +222,23 @@ MIT License
 -----------
 org.slf4j:slf4j-api
 org.slf4j:jcl-over-slf4j
+org.checkerframework:checker-qual
+
+Netty also bundles SLF4J code from QOS.ch under the MIT license.
+See META-INF/licenses/ for these MIT copyright notices and license texts.
+
+------------------------------------------------------------------------------------
+
+This project bundles some components that are licensed under the
+
+BSD License
+-----------
+com.fasterxml.jackson.core:jackson-core (bigint in FastDoubleParser, BSD-2-Clause, see META-INF/FastDoubleParser-LICENSE)
+
+MIT License
+-----------
+com.fasterxml.jackson.core:jackson-core (FastDoubleParser 2.0.1 and fast_float, see META-INF/FastDoubleParser-LICENSE)
+
+Boost Software License 1.0
+--------------------------
+com.fasterxml.jackson.core:jackson-core (fast_double_parser in FastDoubleParser, see META-INF/FastDoubleParser-LICENSE)
