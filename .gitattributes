@@ -17,7 +17,7 @@
 
 .github/ export-ignore
 .idea/ export-ignore
-.readthedocs.yml export-ignore
+.readthedocs.yaml export-ignore
 _config.yml export-ignore
 codecov.yml export-ignore
 licenses-binary/ export-ignore
