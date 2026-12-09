@@ -24,10 +24,16 @@
         <Property name="logDir">${env:KYUUBI_LOG_DIR}</Property>
         <Property name="restAuditLogPath">rest-audit.log</Property>
         <Property name="restAuditLogFilePattern">rest-audit-%d{yyyy-MM-dd}-%i.log</Property>
+        <Property name="restAuditMaxAge">7d</Property>
+        <Property name="restAuditMaxTotalSize">2GB</Property>
         <Property name="k8sAuditLogPath">k8s-audit.log</Property>
         <Property name="k8sAuditLogFilePattern">k8s-audit-%d{yyyy-MM-dd}-%i.log</Property>
+        <Property name="k8sAuditMaxAge">7d</Property>
+        <Property name="k8sAuditMaxTotalSize">2GB</Property>
         <Property name="opAuditLogPath">operation-audit.log</Property>
         <Property name="opAuditLogFilePattern">operation-audit-%d{yyyy-MM-dd}-%i.log</Property>
+        <Property name="opAuditMaxAge">7d</Property>
+        <Property name="opAuditMaxTotalSize">2GB</Property>
     </Properties>
     <Appenders>
         <Console name="stdout" target="SYSTEM_OUT">
@@ -38,24 +44,54 @@
             <PatternLayout pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} %p %c{1}: %m%n%ex"/>
             <Policies>
                 <SizeBasedTriggeringPolicy size="51200KB" />
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
             </Policies>
-            <DefaultRolloverStrategy max="10"/>
+            <DefaultRolloverStrategy max="10">
+                <Delete basePath="${sys:logDir}" maxDepth="1">
+                    <IfFileName glob="rest-audit-*.log">
+                        <IfAny>
+                            <IfLastModified age="${sys:restAuditMaxAge}"/>
+                            <IfAccumulatedFileSize exceeds="${sys:restAuditMaxTotalSize}"/>
+                        </IfAny>
+                    </IfFileName>
+                </Delete>
+            </DefaultRolloverStrategy>
         </RollingFile>
         <RollingFile name="k8sAudit" fileName="${sys:logDir}/${sys:k8sAuditLogPath}"
                      filePattern="${sys:logDir}/${sys:k8sAuditLogFilePattern}">
             <PatternLayout pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} %p %c{1}: %m%n%ex"/>
             <Policies>
                 <SizeBasedTriggeringPolicy size="51200KB" />
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
             </Policies>
-            <DefaultRolloverStrategy max="10"/>
+            <DefaultRolloverStrategy max="10">
+                <Delete basePath="${sys:logDir}" maxDepth="1">
+                    <IfFileName glob="k8s-audit-*.log">
+                        <IfAny>
+                            <IfLastModified age="${sys:k8sAuditMaxAge}"/>
+                            <IfAccumulatedFileSize exceeds="${sys:k8sAuditMaxTotalSize}"/>
+                        </IfAny>
+                    </IfFileName>
+                </Delete>
+            </DefaultRolloverStrategy>
         </RollingFile>
         <RollingFile name="opAudit" fileName="${sys:logDir}/${sys:opAuditLogPath}"
                      filePattern="${sys:logDir}/${sys:opAuditLogFilePattern}">
             <PatternLayout pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} %p %c{1}: %m%n%ex"/>
             <Policies>
                 <SizeBasedTriggeringPolicy size="51200KB" />
+                <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
             </Policies>
-            <DefaultRolloverStrategy max="10"/>
+            <DefaultRolloverStrategy max="10">
+                <Delete basePath="${sys:logDir}" maxDepth="1">
+                    <IfFileName glob="operation-audit-*.log">
+                        <IfAny>
+                            <IfLastModified age="${sys:opAuditMaxAge}"/>
+                            <IfAccumulatedFileSize exceeds="${sys:opAuditMaxTotalSize}"/>
+                        </IfAny>
+                    </IfFileName>
+                </Delete>
+            </DefaultRolloverStrategy>
         </RollingFile>
         <!-- Kafka appender with Elastic Common Schema(ECS) JSON template layout
         <Kafka name="kafka" topic="ecs-json-logs" syncSend="false">
