@@ -104,6 +104,18 @@ Starting org.apache.kyuubi.server.KyuubiServer, logging to /Users/kentyao/tmp/ky
 
 `KYUUBI_MAX_LOG_FILES` controls how many log files will remain after a Kyuubi server reboots.
 
+#### Audit Log Rotation and Retention
+
+When `conf/log4j2.xml.template` is used as `conf/log4j2.xml`, the three audit logs (`rest-audit.log`,
+`k8s-audit.log`, and `operation-audit.log`) roll at `50MB` or on the first event after midnight.
+
+On rollover, each appender removes archives older than `7d`, then removes the oldest remaining
+archives until they fit within `2GB`. The cap excludes the active file. The per-date limit
+(`max="10"`) can remove newer archives sooner.
+
+Set `*MaxAge` and `*MaxTotalSize` in `conf/log4j2.xml` to adjust retention per appender. If you
+change an archive filename prefix or suffix, update its `IfFileName` glob as well.
+
 #### Custom Log4j2 Settings
 
 Taking control of `$KYUUBI_HOME/conf/log4j2.xml` will also give us the ability of customizing server logging as we want.
