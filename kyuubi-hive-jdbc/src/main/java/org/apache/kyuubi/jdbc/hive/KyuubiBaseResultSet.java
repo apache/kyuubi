@@ -534,8 +534,9 @@ public abstract class KyuubiBaseResultSet implements SQLResultSet {
     }
     long v = timestamp.getTime();
     cal.setTimeInMillis(v);
-    timestamp = new Timestamp(cal.getTime().getTime());
-    return timestamp;
+    Timestamp result = new Timestamp(cal.getTime().getTime());
+    result.setNanos(timestamp.getNanos());
+    return result;
   }
 
   @Override
