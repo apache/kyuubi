@@ -26,7 +26,7 @@ import io.grpc.protobuf.ProtoUtils
 import io.grpc.stub.StreamObserver
 
 import org.apache.kyuubi.{KyuubiSQLException, Logging}
-import org.apache.kyuubi.service.{AbstractBackendService, GrpcRemoteAddressInterceptor}
+import org.apache.kyuubi.service.{AbstractBackendService, GrpcAuthenticationInterceptor, GrpcRemoteAddressInterceptor}
 import org.apache.kyuubi.session.{GrpcSessionHandle, KyuubiGrpcSession, KyuubiGrpcSessionManager}
 import org.apache.kyuubi.shaded.spark.connect.proto
 
@@ -162,10 +162,13 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
       userContext: proto.UserContext,
       sessionId: String,
       previouslyObservedSessionId: Option[String]): KyuubiGrpcSession = {
+    val requestedUser = KyuubiGrpcBackendService.resolveUser(
+      GrpcAuthenticationInterceptor.authenticatedUser(),
+      userContext.getUserId)
     val session =
-      if (userContext.getUserId.nonEmpty) {
+      if (requestedUser.nonEmpty) {
         val s = sessionManager.getOrCreateSession(
-          new GrpcSessionHandle(userContext.getUserId, sessionId),
+          new GrpcSessionHandle(requestedUser, sessionId),
           previouslyObservedSessionId)
         sessionManager.registerConnectionSession(GrpcRemoteAddressInterceptor.get(), s)
         s
@@ -350,5 +353,22 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
       .setRequestMarshaller(requestMarshaller)
       .setResponseMarshaller(responseMarshaller)
       .build()
+  }
+}
+
+object KyuubiGrpcBackendService {
+
+  /**
+   * The user a request acts as. With authentication, the user comes from the transport and a
+   * `user_id` in the request body may only repeat it; without, the request body is trusted.
+   */
+  private[server] def resolveUser(authenticatedUser: Option[String], requestedUser: String)
+      : String = authenticatedUser match {
+    case Some(user) if requestedUser.nonEmpty && requestedUser != user =>
+      throw Status.PERMISSION_DENIED
+        .withDescription(s"user_id '$requestedUser' does not match the authenticated user")
+        .asRuntimeException()
+    case Some(user) => user
+    case None => requestedUser
   }
 }

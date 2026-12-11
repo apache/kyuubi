@@ -20,6 +20,9 @@ package org.apache.kyuubi.server
 import io.grpc.{BindableService, ServerCallHandler}
 
 import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.config.KyuubiConf.ENGINE_SHARE_LEVEL
+import org.apache.kyuubi.engine.ShareLevel
+import org.apache.kyuubi.engine.ShareLevel.ShareLevel
 import org.apache.kyuubi.service.{AbstractGrpcFrontendService, Serverable, Service}
 
 class KyuubiGrpcFrontendService(override val serverable: Serverable)
@@ -30,6 +33,7 @@ class KyuubiGrpcFrontendService(override val serverable: Serverable)
   private val grpcBackendService = new KyuubiGrpcBackendService()
 
   override def initialize(conf: KyuubiConf): Unit = {
+    KyuubiGrpcFrontendService.validateShareLevel(conf)
     grpcBackendService.initialize(conf)
     super.initialize(conf)
   }
@@ -48,4 +52,24 @@ class KyuubiGrpcFrontendService(override val serverable: Serverable)
     new KyuubiGrpcProxyHandler(grpcBackendService.sessionManager)
 
   override def sparkConnectService: BindableService = grpcBackendService
+}
+
+object KyuubiGrpcFrontendService {
+
+  /**
+   * A Spark Connect session is bound to the engine that serves it, so an engine can only be
+   * shared by the connections of a single user at most. GROUP, SERVER_LOCAL and SERVER would
+   * hand one Spark session state to several users, which Spark Connect cannot isolate.
+   */
+  val SUPPORTED_SHARE_LEVELS: Set[ShareLevel] = Set(ShareLevel.CONNECTION, ShareLevel.USER)
+
+  /** Fail fast at startup instead of launching engines that would be shared across users. */
+  def validateShareLevel(conf: KyuubiConf): Unit = {
+    val level = ShareLevel.withName(conf.get(ENGINE_SHARE_LEVEL))
+    if (!SUPPORTED_SHARE_LEVELS.contains(level)) {
+      throw new IllegalArgumentException(
+        s"${ENGINE_SHARE_LEVEL.key}=$level is not supported by the gRPC frontend, " +
+          s"supported levels: ${SUPPORTED_SHARE_LEVELS.mkString(", ")}")
+    }
+  }
 }

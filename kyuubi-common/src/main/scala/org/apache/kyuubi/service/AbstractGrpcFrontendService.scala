@@ -60,6 +60,9 @@ abstract class AbstractGrpcFrontendService(name: String)
         .intercept(GrpcRemoteAddressInterceptor.INSTANCE)
         .fallbackHandlerRegistry(
           new GrpcProxyServerCallHandler.PassthroughHandlerRegistry(fallbackHandler))
+      // Added last so that it runs first: no call reaches a handler without being authenticated.
+      GrpcAuthenticationInterceptor.create(conf).foreach(nettyServerBuilder.intercept)
+      GrpcTls.serverSslContext(conf).foreach(nettyServerBuilder.sslContext)
       server = nettyServerBuilder.build()
       info(s"gRPC frontend service has started at sc://${serverAddr.getHostName}:$portNum")
     } catch {

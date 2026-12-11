@@ -22,5 +22,15 @@ import java.util.UUID
 class GrpcSessionHandle(val userId: String, val sessionId: String)
   extends SessionHandle(UUID.fromString(sessionId)) {
 
+  // SessionHandle is a case class compared by the session id only. The Spark Connect session
+  // id is chosen by the client, so the user id must take part in the equality, otherwise two
+  // users using the same session id would end up sharing one session, and thus one engine.
+  override def equals(obj: Any): Boolean = obj match {
+    case that: GrpcSessionHandle => userId == that.userId && identifier == that.identifier
+    case _ => false
+  }
+
+  override def hashCode(): Int = java.util.Objects.hash(userId, identifier)
+
   override def toString: String = s"user_id: $userId, session_id: $sessionId"
 }

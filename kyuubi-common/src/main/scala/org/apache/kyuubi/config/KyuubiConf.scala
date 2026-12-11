@@ -1065,6 +1065,28 @@ object KyuubiConf {
       .immutable
       .fallbackConf(FRONTEND_MAX_MESSAGE_SIZE)
 
+  val FRONTEND_GRPC_SSL_CERT_CHAIN_PATH: OptionalConfigEntry[String] =
+    buildConf("kyuubi.frontend.grpc.ssl.cert.chain.path")
+      .doc("Path of the PEM file with the X.509 certificate chain of the gRPC frontend " +
+        "service. TLS is enabled when both this and " +
+        "kyuubi.frontend.grpc.ssl.private.key.path are set. Credentials of the " +
+        "authentication are sent in clear text without TLS.")
+      .version("1.13.0")
+      .audience(SERVER)
+      .immutable
+      .stringConf
+      .createOptional
+
+  val FRONTEND_GRPC_SSL_PRIVATE_KEY_PATH: OptionalConfigEntry[String] =
+    buildConf("kyuubi.frontend.grpc.ssl.private.key.path")
+      .doc("Path of the PEM file with the unencrypted PKCS#8 private key of the gRPC " +
+        "frontend service certificate.")
+      .version("1.13.0")
+      .audience(SERVER)
+      .immutable
+      .stringConf
+      .createOptional
+
   val AUTHENTICATION_METHOD: ConfigEntry[Seq[String]] = buildConf("kyuubi.authentication")
     .doc("A comma-separated list of client authentication types." +
       "<ul>" +

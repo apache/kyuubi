@@ -31,9 +31,16 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
 
   override protected def isServer: Boolean = true
 
-  override def operationManager: KyuubiGrpcOperationManager = new KyuubiGrpcOperationManager
+  // Must be a val: the manager is registered as a service of this session manager, and the
+  // operations of all sessions have to live in that single instance.
+  override val operationManager: KyuubiGrpcOperationManager = new KyuubiGrpcOperationManager
 
   private val handleToSession = new ConcurrentHashMap[GrpcSessionHandle, KyuubiGrpcSession]
+
+  // Opening a session blocks until its engine is launched. Concurrent first requests of the same
+  // session must wait for each other, otherwise each of them opens a session and launches an
+  // engine, while requests of different sessions must not block each other.
+  private val creationLocks = new ConcurrentHashMap[GrpcSessionHandle, AnyRef]()
 
   private val connectionToSession = new ConcurrentHashMap[SocketAddress, KyuubiGrpcSession]()
 
@@ -46,35 +53,50 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
   override def getOrCreateSession(
       sessionKey: GrpcSessionHandle,
       previouslyObservedSesssionId: Option[String]): KyuubiGrpcSession = {
-
-    if (handleToSession.containsKey(sessionKey)) {
-      handleToSession.get(sessionKey)
-    } else {
-      info(s"Opening session $sessionKey")
-      val session = new KyuubiGrpcSession(sessionKey, Map.empty, this.conf.clone, this)
-      val handle = session.handle
-      try {
-        setSession(handle, session)
-        session.open()
-        logSessionCountInfo(session, "opened")
-      } catch {
-        case e: Exception =>
+    Option(handleToSession.get(sessionKey)).getOrElse {
+      val creationLock = creationLocks.computeIfAbsent(sessionKey, _ => new Object)
+      creationLock.synchronized {
+        // another request of the same session may have opened it while this one was waiting
+        Option(handleToSession.get(sessionKey)).getOrElse {
           try {
-            closeSession(handle)
+            val session = openNewSession(sessionKey)
+            handleToSession.put(sessionKey, session)
+            session
           } catch {
-            case t: Throwable =>
-              warn(s"Error closing session for $sessionKey", t)
+            case e: Throwable =>
+              creationLocks.remove(sessionKey)
+              throw e
           }
-          throw KyuubiSQLException(e)
+        }
       }
-      handleToSession.put(sessionKey, session)
-      session
     }
+  }
+
+  protected def openNewSession(sessionKey: GrpcSessionHandle): KyuubiGrpcSession = {
+    info(s"Opening session $sessionKey")
+    val session = new KyuubiGrpcSession(sessionKey, Map.empty, this.conf.clone, this)
+    val handle = session.handle
+    try {
+      setSession(handle, session)
+      session.open()
+      logSessionCountInfo(session, "opened")
+    } catch {
+      case e: Exception =>
+        try {
+          closeSession(handle)
+        } catch {
+          case t: Throwable =>
+            warn(s"Error closing session for $sessionKey", t)
+        }
+        throw KyuubiSQLException(e)
+    }
+    session
   }
 
   override def closeSession(handle: SessionHandle): Unit = {
     super.closeSession(handle)
     handleToSession.remove(handle)
+    creationLocks.remove(handle)
   }
 
   private[kyuubi] def registerConnectionSession(
