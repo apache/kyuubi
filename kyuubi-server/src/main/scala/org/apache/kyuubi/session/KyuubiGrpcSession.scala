@@ -17,18 +17,19 @@
 
 package org.apache.kyuubi.session
 
+import scala.util.control.NonFatal
+
 import org.apache.kyuubi.KyuubiSQLException
 import org.apache.kyuubi.client.KyuubiGrpcClient
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiConf._
 import org.apache.kyuubi.config.KyuubiReservedKeys._
-import org.apache.kyuubi.engine.EngineRef
+import org.apache.kyuubi.engine.{EngineRef, ShareLevel}
 import org.apache.kyuubi.events.KyuubiSessionEvent
 import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
 import org.apache.kyuubi.ha.client.ServiceNodeInfo
 import org.apache.kyuubi.operation.{Operation, OperationHandle}
 import org.apache.kyuubi.operation.log.OperationLog
-import org.apache.kyuubi.service.authentication.InternalSecurityAccessor
 import org.apache.kyuubi.session.SessionType.SessionType
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
 
@@ -71,6 +72,11 @@ class KyuubiGrpcSession(
 
   @volatile private var _engineSessionHandle: GrpcSessionHandle = _
 
+  @volatile private var _engineWarnings: Seq[String] = Nil
+
+  /** What the client has to be told about the engine, as it is not told by the engine itself. */
+  def engineWarnings: Seq[String] = _engineWarnings
+
   @volatile private var openSessionError: Option[Throwable] = None
 
   override def open(): Unit = {
@@ -91,7 +97,20 @@ class KyuubiGrpcSession(
       var openEngineSessionConf =
         optimizedConf ++ Map(KYUUBI_SESSION_HANDLE_KEY -> handle.sessionId)
 
-      val (host, port) = engine.getOrCreate(discoveryClient, extraEngineLog)
+      // An engine is launched with a new token, which is kept for the servers that do not launch
+      // it. The conf of the session was applied before, so it can not override the token.
+      var launchedToken: Option[String] = None
+      val (host, port) = engine.getOrCreate(
+        discoveryClient,
+        extraEngineLog,
+        engineConf => {
+          val token = GrpcEngineToken.generate()
+          GrpcEngineToken.publish(discoveryClient, engine.engineSpace, token)
+          GrpcEngineToken.applyTo(engineConf, token)
+          launchedToken = Some(token)
+        })
+      val engineToken =
+        launchedToken.getOrElse(GrpcEngineToken.read(discoveryClient, engine.engineSpace))
 
       def deregisterEngine(): Unit =
         try {
@@ -102,14 +121,11 @@ class KyuubiGrpcSession(
         }
 
       try {
-        val passwd =
-          if (sessionManager.getConf.get(ENGINE_SECURITY_ENABLED)) {
-            InternalSecurityAccessor.get().issueToken()
-          } else {
-            Option(password).filter(_.nonEmpty).getOrElse("anonymous")
-          }
-        _client = KyuubiGrpcClient.createClient(user, passwd, host, port, openEngineSessionConf)
+        _client =
+          KyuubiGrpcClient.createClient(user, engineToken, host, port, openEngineSessionConf)
         _engineSessionHandle = new GrpcSessionHandle(_client.userId, _client.sessionId)
+        _engineWarnings = GrpcEngineToken.warningsFor(engineSparkVersion())
+        _engineWarnings.foreach(w => warn(s"Engine [$host:$port] of $user: $w"))
         logSessionInfo(s"Connected to engine [$host:$port] with ${_engineSessionHandle}]")
       } catch {
         case e: Throwable =>
@@ -121,6 +137,19 @@ class KyuubiGrpcSession(
           deregisterEngine()
           throw e
       }
+    }
+  }
+
+  private def engineSparkVersion(): Option[String] = {
+    try {
+      Some(_client.sparkVersion())
+    } catch {
+      case NonFatal(e) =>
+        warn(
+          s"Failed to get the Spark version of the engine of $user, " +
+            "its Spark Connect authentication is unknown",
+          e)
+        None
     }
   }
 
@@ -174,7 +203,24 @@ class KyuubiGrpcSession(
         _client.channel.shutdownNow()
       }
     } finally {
-      if (engine != null) engine.close()
+      if (engine != null) {
+        engine.close()
+        removeEngineToken()
+      }
+    }
+  }
+
+  // The engine of a connection is gone with it. The token of any other engine is replaced when
+  // the next one is launched in its space, there is one node per user at most.
+  private def removeEngineToken(): Unit = {
+    if (ShareLevel.withName(sessionConf.get(ENGINE_SHARE_LEVEL)) == ShareLevel.CONNECTION) {
+      try {
+        withDiscoveryClient(sessionConf) { discoveryClient =>
+          GrpcEngineToken.remove(discoveryClient, engine.engineSpace)
+        }
+      } catch {
+        case NonFatal(e) => warn(s"Error on removing the token of ${engine.engineSpace}", e)
+      }
     }
   }
 }

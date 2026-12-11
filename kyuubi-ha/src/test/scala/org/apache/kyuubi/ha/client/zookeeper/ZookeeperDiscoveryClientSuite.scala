@@ -41,7 +41,7 @@ import org.apache.kyuubi.service._
 import org.apache.kyuubi.shaded.curator.framework.{CuratorFramework, CuratorFrameworkFactory}
 import org.apache.kyuubi.shaded.curator.framework.recipes.nodes.PersistentNode
 import org.apache.kyuubi.shaded.curator.retry.ExponentialBackoffRetry
-import org.apache.kyuubi.shaded.zookeeper.{CreateMode, WatchedEvent, Watcher, ZooDefs}
+import org.apache.kyuubi.shaded.zookeeper.{CreateMode, KeeperException, WatchedEvent, Watcher, ZooDefs}
 import org.apache.kyuubi.shaded.zookeeper.data.ACL
 import org.apache.kyuubi.util.reflect.ReflectUtils._
 import org.apache.kyuubi.zookeeper.EmbeddedZookeeper
@@ -115,6 +115,47 @@ abstract class ZookeeperDiscoveryClientSuite extends DiscoveryClientTests
     enableEngineACLConf.set(HA_ZK_ENGINE_AUTH_TYPE, AuthTypes.KERBEROS.toString)
     val enableEngineACL = new ZookeeperACLProvider(enableEngineACLConf).getDefaultAcl
     assertACL(expectedEnableACL, enableEngineACL)
+  }
+
+  private def readWithDigest(path: String, digest: Option[String]): Array[Byte] = {
+    val builder = CuratorFrameworkFactory.builder()
+      .connectString(getConnectString)
+      .retryPolicy(new ExponentialBackoffRetry(10, 1))
+    digest.foreach(d => builder.authorization("digest", d.getBytes("UTF-8")))
+    val client = builder.build()
+    client.start()
+    try client.getData.forPath(path)
+    finally client.close()
+  }
+
+  test("a protected node is only readable by the identity that created it") {
+    val serverConf = conf.clone
+      .set(HA_ZK_AUTH_TYPE, AuthTypes.DIGEST.toString)
+      .set(HA_ZK_AUTH_DIGEST, "server:secret")
+    withDiscoveryClient(serverConf) { discoveryClient =>
+      val path = "/kyuubi-protected-node/user/default"
+      discoveryClient.createProtectedNode(path, "first".getBytes("UTF-8"))
+      assert(new String(discoveryClient.getData(path), "UTF-8") === "first")
+      assert(new String(readWithDigest(path, Some("server:secret")), "UTF-8") === "first")
+
+      // anyone else is refused, which is what keeps an engine from reading its own token
+      intercept[KeeperException.NoAuthException](readWithDigest(path, None))
+      intercept[KeeperException.NoAuthException](readWithDigest(path, Some("engine:other")))
+
+      discoveryClient.createProtectedNode(path, "second".getBytes("UTF-8"))
+      assert(new String(discoveryClient.getData(path), "UTF-8") === "second")
+    }
+  }
+
+  test("a protected node is as open as the rest of a ZooKeeper that is not authenticated") {
+    // without an identity there is nothing to restrict the node to, ZooKeeper refuses such an ACL
+    withDiscoveryClient(conf) { discoveryClient =>
+      val path = "/kyuubi-protected-anonymous/user/default"
+      discoveryClient.createProtectedNode(path, "first".getBytes("UTF-8"))
+      assert(new String(readWithDigest(path, None), "UTF-8") === "first")
+      discoveryClient.createProtectedNode(path, "second".getBytes("UTF-8"))
+      assert(new String(discoveryClient.getData(path), "UTF-8") === "second")
+    }
   }
 
   test("set up zookeeper auth") {

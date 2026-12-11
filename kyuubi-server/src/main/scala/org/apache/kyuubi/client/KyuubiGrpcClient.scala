@@ -48,6 +48,16 @@ class KyuubiGrpcClient(
   // a new client will create a new session ID.
   private[kyuubi] val sessionId: String =
     configuration.sessionId.getOrElse(UUID.randomUUID.toString)
+
+  /** The version of the Spark the engine runs on. */
+  def sparkVersion(): String = {
+    val request = proto.AnalyzePlanRequest.newBuilder()
+      .setSessionId(sessionId)
+      .setUserContext(userContext)
+      .setSparkVersion(proto.AnalyzePlanRequest.SparkVersion.newBuilder())
+      .build()
+    bstub.analyzePlan(request).getSparkVersion.getVersion
+  }
 }
 
 object KyuubiGrpcClient {
@@ -103,6 +113,9 @@ object KyuubiGrpcClient {
         // channelBuilder.intercept(new MetadataHeaderClientInterceptor(metadata))
       }
 
+      // Added first, so it is the innermost one: gRPC calls the last added interceptor first,
+      // which makes this one the last to touch the headers, whatever the others did to them.
+      token.foreach(t => channelBuilder.intercept(new BearerTokenClientInterceptor(t)))
       interceptors.foreach(channelBuilder.intercept(_))
 
       channelBuilder.maxInboundMessageSize(grpcMaxMessageSize)
@@ -110,9 +123,33 @@ object KyuubiGrpcClient {
     }
   }
 
+  /**
+   * Presents the token of the engine on every call. Whatever `authorization` a call already
+   * carries is dropped: for a call proxied from a client it holds the credentials the client
+   * gave to Kyuubi, which are not for the engine.
+   */
+  class BearerTokenClientInterceptor(token: String) extends ClientInterceptor {
+    private val AUTHORIZATION =
+      Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER)
+
+    override def interceptCall[ReqT, RespT](
+        method: MethodDescriptor[ReqT, RespT],
+        callOptions: CallOptions,
+        next: Channel): ClientCall[ReqT, RespT] = {
+      new ForwardingClientCall.SimpleForwardingClientCall[ReqT, RespT](
+        next.newCall(method, callOptions)) {
+        override def start(listener: ClientCall.Listener[RespT], headers: Metadata): Unit = {
+          headers.discardAll(AUTHORIZATION)
+          headers.put(AUTHORIZATION, s"Bearer $token")
+          super.start(listener, headers)
+        }
+      }
+    }
+  }
+
   def createClient(
       user: String,
-      password: String,
+      token: String,
       host: String,
       port: Int,
       conf: Map[String, String]): KyuubiGrpcClient = {
@@ -121,6 +158,7 @@ object KyuubiGrpcClient {
       userName = user,
       host = host,
       port = port,
+      token = Option(token),
       sessionId = conf.get(KYUUBI_SESSION_HANDLE_KEY))
     new KyuubiGrpcClient(grpcConf, grpcConf.createChannel())
   }

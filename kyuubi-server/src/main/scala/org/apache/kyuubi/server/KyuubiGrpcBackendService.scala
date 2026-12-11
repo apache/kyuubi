@@ -61,7 +61,9 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
       req: proto.ConfigRequest,
       respObserver: StreamObserver[proto.ConfigResponse]): Unit = forward(respObserver) {
     val session = resolveSession(req.getUserContext, req.getSessionId, observedSessionId(req))
-    session.client.astub.config(normalized(req, session), respObserver)
+    session.client.astub.config(
+      normalized(req, session),
+      KyuubiGrpcBackendService.withWarnings(respObserver, session.engineWarnings))
   }
 
   override def addArtifacts(respObserver: StreamObserver[proto.AddArtifactsResponse])
@@ -357,6 +359,25 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
 }
 
 object KyuubiGrpcBackendService {
+
+  /**
+   * Adds the warnings to what the engine answers to a config request. Spark Connect clients
+   * show them to the user, which makes the answer the way to tell a client about its engine.
+   */
+  private[server] def withWarnings(
+      observer: StreamObserver[proto.ConfigResponse],
+      warnings: Seq[String]): StreamObserver[proto.ConfigResponse] = {
+    if (warnings.isEmpty) {
+      observer
+    } else {
+      new StreamObserver[proto.ConfigResponse] {
+        override def onNext(response: proto.ConfigResponse): Unit =
+          observer.onNext(response.toBuilder.addAllWarnings(warnings.asJava).build())
+        override def onError(t: Throwable): Unit = observer.onError(t)
+        override def onCompleted(): Unit = observer.onCompleted()
+      }
+    }
+  }
 
   /**
    * The user a request acts as. With authentication, the user comes from the transport and a

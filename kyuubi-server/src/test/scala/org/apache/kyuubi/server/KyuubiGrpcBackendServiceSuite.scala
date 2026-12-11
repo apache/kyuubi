@@ -17,9 +17,13 @@
 
 package org.apache.kyuubi.server
 
+import scala.collection.JavaConverters._
+
 import io.grpc.{Status, StatusRuntimeException}
+import io.grpc.stub.StreamObserver
 
 import org.apache.kyuubi.KyuubiFunSuite
+import org.apache.kyuubi.shaded.spark.connect.proto
 
 class KyuubiGrpcBackendServiceSuite extends KyuubiFunSuite {
 
@@ -38,5 +42,21 @@ class KyuubiGrpcBackendServiceSuite extends KyuubiFunSuite {
       KyuubiGrpcBackendService.resolveUser(Some("alice"), "bob")
     }
     assert(e.getStatus.getCode === Status.Code.PERMISSION_DENIED)
+  }
+
+  test("the warnings are added to the config answer of the engine") {
+    val answers = scala.collection.mutable.Buffer[proto.ConfigResponse]()
+    val observer = new StreamObserver[proto.ConfigResponse] {
+      override def onNext(r: proto.ConfigResponse): Unit = answers += r
+      override def onError(t: Throwable): Unit = {}
+      override def onCompleted(): Unit = {}
+    }
+    val answer = proto.ConfigResponse.newBuilder().addWarnings("from the engine").build()
+
+    KyuubiGrpcBackendService.withWarnings(observer, Seq("w1", "w2")).onNext(answer)
+    assert(answers.head.getWarningsList.asScala === Seq("from the engine", "w1", "w2"))
+
+    // without warnings the answer is passed on as it is
+    assert(KyuubiGrpcBackendService.withWarnings(observer, Nil) eq observer)
   }
 }

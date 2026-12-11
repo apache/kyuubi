@@ -177,6 +177,18 @@ trait DiscoveryClient extends Logging {
       useProtection: Boolean = false): Unit
 
   /**
+   * Create a persistent node, replacing the one at the path, that only the identity this client
+   * authenticated with can read and change. The nodes of the discovery are readable by anyone
+   * to let the clients find the services, so this is for data that must not be. A client that
+   * is not configured to authenticate has no identity, and the node is as open as the rest of
+   * its discovery, as is the key of a discovery that can not restrict one, such as Etcd.
+   *
+   * @throws org.apache.kyuubi.KyuubiException if the authentication this client is configured
+   *                                           with gave it no identity
+   */
+  def createProtectedNode(path: String, data: Array[Byte]): Unit
+
+  /**
    * Atomically get an Int number and add one
    * @param path the path of stored data,
    *             If the path does not exist, it will be created and initialized to 0

@@ -29,8 +29,8 @@ import com.google.common.annotations.VisibleForTesting
 import org.apache.kyuubi.{KYUUBI_VERSION, KyuubiException, KyuubiSQLException, Logging}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiReservedKeys.KYUUBI_ENGINE_ID
-import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ENGINE_REF_ID, HA_ZK_NODE_TIMEOUT, HA_ZK_PUBLISH_CONFIGS}
-import org.apache.kyuubi.ha.client.{DiscoveryClient, ServiceDiscovery, ServiceNodeInfo}
+import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ENGINE_REF_ID, HA_ZK_AUTH_TYPE, HA_ZK_NODE_TIMEOUT, HA_ZK_PUBLISH_CONFIGS}
+import org.apache.kyuubi.ha.client.{AuthTypes, DiscoveryClient, ServiceDiscovery, ServiceNodeInfo}
 import org.apache.kyuubi.ha.client.zookeeper.ZookeeperClientProvider.{buildZookeeperClient, getGracefulStopThreadDelay}
 import org.apache.kyuubi.ha.client.zookeeper.ZookeeperDiscoveryClient.connectionChecker
 import org.apache.kyuubi.shaded.curator.framework.CuratorFramework
@@ -41,9 +41,10 @@ import org.apache.kyuubi.shaded.curator.framework.state.{ConnectionState, Connec
 import org.apache.kyuubi.shaded.curator.framework.state.ConnectionState.{CONNECTED, LOST, RECONNECTED}
 import org.apache.kyuubi.shaded.curator.retry.RetryForever
 import org.apache.kyuubi.shaded.curator.utils.ZKPaths
-import org.apache.kyuubi.shaded.zookeeper.{CreateMode, KeeperException, WatchedEvent, Watcher}
+import org.apache.kyuubi.shaded.zookeeper.{CreateMode, KeeperException, WatchedEvent, Watcher, ZooDefs}
 import org.apache.kyuubi.shaded.zookeeper.CreateMode.PERSISTENT
-import org.apache.kyuubi.shaded.zookeeper.KeeperException.NodeExistsException
+import org.apache.kyuubi.shaded.zookeeper.KeeperException.{InvalidACLException, NodeExistsException, NoNodeException}
+import org.apache.kyuubi.shaded.zookeeper.data.ACL
 import org.apache.kyuubi.util.IPStackUtils
 import org.apache.kyuubi.util.ThreadUtils
 
@@ -294,6 +295,41 @@ class ZookeeperDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
     val znodeTimeout = conf.get(HA_ZK_NODE_TIMEOUT)
     if (!secretNode.waitForInitialCreate(znodeTimeout, TimeUnit.MILLISECONDS)) {
       throw new KyuubiException(s"Max znode creation wait time $znodeTimeout s exhausted")
+    }
+  }
+
+  /**
+   * The ACL of a protected node: all permissions to the identity that created it, no one else.
+   * A ZooKeeper that is not authenticated has no identity to restrict the node to, and refuses
+   * such an ACL, so the node is open there as is every other node of that ZooKeeper.
+   */
+  private[client] def protectedNodeAcl: java.util.List[ACL] = {
+    if (AuthTypes.withName(conf.get(HA_ZK_AUTH_TYPE)) == AuthTypes.NONE) {
+      ZooDefs.Ids.OPEN_ACL_UNSAFE
+    } else {
+      ZooDefs.Ids.CREATOR_ALL_ACL
+    }
+  }
+
+  override def createProtectedNode(path: String, data: Array[Byte]): Unit = {
+    try {
+      // the node of an earlier owner may have an ACL that is not the one required here
+      zkClient.delete().forPath(path)
+    } catch {
+      case _: NoNodeException =>
+    }
+    try {
+      zkClient.create()
+        .creatingParentsIfNeeded()
+        .withMode(PERSISTENT)
+        .withACL(protectedNodeAcl)
+        .forPath(path, data)
+    } catch {
+      case e: InvalidACLException =>
+        throw new KyuubiException(
+          s"Can not protect $path, the ZooKeeper client did not get an authenticated identity " +
+            s"from ${HA_ZK_AUTH_TYPE.key}=${conf.get(HA_ZK_AUTH_TYPE)}",
+          e)
     }
   }
 
