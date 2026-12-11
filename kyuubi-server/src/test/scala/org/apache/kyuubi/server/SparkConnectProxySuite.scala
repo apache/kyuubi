@@ -422,6 +422,10 @@ class SparkConnectProxySuite extends KyuubiFunSuite {
       session
     }
 
+    override private[kyuubi] def findSession(
+        sessionKey: GrpcSessionHandle): Option[KyuubiGrpcSession] =
+      Option(sessions.get(sessionKey))
+
     override def closeSession(handle: SessionHandle): Unit = {
       closedSessionIds.add(handle.identifier.toString)
       sessions.remove(handle)

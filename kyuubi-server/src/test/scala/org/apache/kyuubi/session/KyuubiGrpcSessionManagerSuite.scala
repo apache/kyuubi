@@ -107,6 +107,20 @@ class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
     assert(manager.openCount.get() == 2)
   }
 
+  test("a session whose engine is gone is replaced by a new one") {
+    val manager = new SlowOpeningSessionManager(openMillis = 10)
+    val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
+    val first = manager.getOrCreateSession(sessionKey, None)
+    assert(manager.getOrCreateSession(sessionKey, None) eq first)
+
+    when(first.engineBroken).thenReturn(true)
+    val second = manager.getOrCreateSession(sessionKey, None)
+
+    assert(second ne first)
+    assert(manager.openCount.get() == 2)
+    assert(manager.getOrCreateSession(sessionKey, None) eq second)
+  }
+
   private def sessionOf(user: String): KyuubiGrpcSession = {
     val session = mock[KyuubiGrpcSession]
     when(session.user).thenReturn(user)

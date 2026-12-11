@@ -108,21 +108,33 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
   override def artifactStatus(
       req: proto.ArtifactStatusesRequest,
       respObserver: StreamObserver[proto.ArtifactStatusesResponse]): Unit = forward(respObserver) {
-    val session = resolveSession(req.getUserContext, req.getSessionId, observedSessionId(req))
+    val session = resolveSession(
+      req.getUserContext,
+      req.getSessionId,
+      observedSessionId(req),
+      createIfAbsent = false)
     session.client.astub.artifactStatus(normalized(req, session), respObserver)
   }
 
   override def interrupt(
       req: proto.InterruptRequest,
       respObserver: StreamObserver[proto.InterruptResponse]): Unit = forward(respObserver) {
-    val session = resolveSession(req.getUserContext, req.getSessionId, observedSessionId(req))
+    val session = resolveSession(
+      req.getUserContext,
+      req.getSessionId,
+      observedSessionId(req),
+      createIfAbsent = false)
     session.client.astub.interrupt(normalized(req, session), respObserver)
   }
 
   override def reattachExecute(
       req: proto.ReattachExecuteRequest,
       respObserver: StreamObserver[proto.ExecutePlanResponse]): Unit = forward(respObserver) {
-    val session = resolveSession(req.getUserContext, req.getSessionId, observedSessionId(req))
+    val session = resolveSession(
+      req.getUserContext,
+      req.getSessionId,
+      observedSessionId(req),
+      createIfAbsent = false)
     serve(session, respObserver) { tracked =>
       session.client.astub.reattachExecute(normalized(req, session), tracked)
     }
@@ -131,51 +143,78 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
   override def releaseExecute(
       req: proto.ReleaseExecuteRequest,
       respObserver: StreamObserver[proto.ReleaseExecuteResponse]): Unit = forward(respObserver) {
-    val session = resolveSession(req.getUserContext, req.getSessionId, observedSessionId(req))
+    val session = resolveSession(
+      req.getUserContext,
+      req.getSessionId,
+      observedSessionId(req),
+      createIfAbsent = false)
     session.client.astub.releaseExecute(normalized(req, session), respObserver)
   }
 
   override def releaseSession(
       req: proto.ReleaseSessionRequest,
       respObserver: StreamObserver[proto.ReleaseSessionResponse]): Unit = forward(respObserver) {
-    val session = resolveSession(req.getUserContext, req.getSessionId, None)
-    session.client.astub.releaseSession(
-      normalized(req, session),
-      new StreamObserver[proto.ReleaseSessionResponse] {
-        override def onNext(resp: proto.ReleaseSessionResponse): Unit = respObserver.onNext(resp)
+    // releasing a session that is not there is done already, as it is for Spark
+    val existing =
+      try {
+        Some(resolveSession(req.getUserContext, req.getSessionId, None, createIfAbsent = false))
+      } catch {
+        case e: StatusRuntimeException if e.getStatus.getCode == Status.Code.NOT_FOUND => None
+      }
+    existing match {
+      case None =>
+        respObserver.onNext(
+          proto.ReleaseSessionResponse.newBuilder().setSessionId(req.getSessionId).build())
+        respObserver.onCompleted()
+      case Some(session) =>
+        session.client.astub.releaseSession(
+          normalized(req, session),
+          new StreamObserver[proto.ReleaseSessionResponse] {
+            override def onNext(resp: proto.ReleaseSessionResponse): Unit =
+              respObserver.onNext(resp)
 
-        override def onError(t: Throwable): Unit = respObserver.onError(t)
+            override def onError(t: Throwable): Unit = respObserver.onError(t)
 
-        override def onCompleted(): Unit = {
-          try {
-            sessionManager.unregisterConnectionSession(session)
-            sessionManager.closeSession(session.handle)
-          } finally {
-            respObserver.onCompleted()
-          }
-        }
-      })
+            override def onCompleted(): Unit = {
+              try {
+                sessionManager.unregisterConnectionSession(session)
+                sessionManager.closeSession(session.handle)
+              } finally {
+                respObserver.onCompleted()
+              }
+            }
+          })
+    }
   }
 
   override def fetchErrorDetails(
       req: proto.FetchErrorDetailsRequest,
       respObserver: StreamObserver[proto.FetchErrorDetailsResponse]): Unit = forward(respObserver) {
-    val session = resolveSession(req.getUserContext, req.getSessionId, observedSessionId(req))
+    val session = resolveSession(
+      req.getUserContext,
+      req.getSessionId,
+      observedSessionId(req),
+      createIfAbsent = false)
     session.client.astub.fetchErrorDetails(normalized(req, session), respObserver)
   }
 
   private def resolveSession(
       userContext: proto.UserContext,
       sessionId: String,
-      previouslyObservedSessionId: Option[String]): KyuubiGrpcSession = {
+      previouslyObservedSessionId: Option[String],
+      createIfAbsent: Boolean = true): KyuubiGrpcSession = {
     val requestedUser = KyuubiGrpcBackendService.resolveUser(
       GrpcAuthenticationInterceptor.authenticatedUser(),
       userContext.getUserId)
     val session =
       if (requestedUser.nonEmpty) {
-        val s = sessionManager.getOrCreateSession(
-          new GrpcSessionHandle(requestedUser, sessionId),
-          previouslyObservedSessionId)
+        val key = new GrpcSessionHandle(requestedUser, sessionId)
+        val s =
+          if (createIfAbsent) {
+            sessionManager.getOrCreateSession(key, previouslyObservedSessionId)
+          } else {
+            sessionManager.findSession(key).getOrElse(throw sessionNotFound(sessionId))
+          }
         sessionManager.registerConnectionSession(
           GrpcRemoteAddressInterceptor.get(),
           GrpcAuthenticationInterceptor.authenticatedUser(),
@@ -196,6 +235,11 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
     session.touch()
     session
   }
+
+  // These calls work on what a session already did, so they must not launch an engine for a
+  // session that does not exist: an unknown id is an answer, not a reason to start a session.
+  private def sessionNotFound(sessionId: String): StatusRuntimeException =
+    Status.NOT_FOUND.withDescription(s"Session $sessionId does not exist").asRuntimeException()
 
   /**
    * Serves a call whose answer can last long, such as the result of a query: the session is

@@ -20,6 +20,8 @@ package org.apache.kyuubi.session
 import java.net.{InetSocketAddress, SocketAddress}
 import java.util.concurrent.{ConcurrentHashMap, Semaphore}
 
+import scala.util.control.NonFatal
+
 import org.apache.kyuubi.KyuubiSQLException
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiConf.SERVER_LIMIT_ENGINE_CREATION
@@ -77,11 +79,11 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
   override def getOrCreateSession(
       sessionKey: GrpcSessionHandle,
       previouslyObservedSesssionId: Option[String]): KyuubiGrpcSession = {
-    Option(handleToSession.get(sessionKey)).getOrElse {
+    liveSession(sessionKey).getOrElse {
       val creationLock = creationLocks.computeIfAbsent(sessionKey, _ => new Object)
       creationLock.synchronized {
         // another request of the same session may have opened it while this one was waiting
-        Option(handleToSession.get(sessionKey)).getOrElse {
+        liveSession(sessionKey).getOrElse {
           try {
             val session = openWithinLimits(sessionKey)
             handleToSession.put(sessionKey, session)
@@ -93,6 +95,31 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
           }
         }
       }
+    }
+  }
+
+  /**
+   * The open session of the key. A session whose engine is gone is closed and not returned, so
+   * the client gets a new session with a new engine, as it does for a Thrift connection that
+   * has to be reopened, instead of failing until it is closed.
+   */
+  private[kyuubi] def findSession(sessionKey: GrpcSessionHandle): Option[KyuubiGrpcSession] =
+    liveSession(sessionKey)
+
+  private def liveSession(sessionKey: GrpcSessionHandle): Option[KyuubiGrpcSession] = {
+    Option(handleToSession.get(sessionKey)).filter { session =>
+      val broken = session.engineBroken
+      // only one of the requests that notice it closes the session
+      if (broken && handleToSession.remove(sessionKey, session)) {
+        warn(s"The engine of the session $sessionKey is not reachable, replacing the session")
+        unregisterConnectionSession(session)
+        try {
+          closeSession(sessionKey)
+        } catch {
+          case NonFatal(e) => warn(s"Error closing session for $sessionKey", e)
+        }
+      }
+      !broken
     }
   }
 

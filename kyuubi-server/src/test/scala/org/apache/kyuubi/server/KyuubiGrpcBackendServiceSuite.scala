@@ -59,4 +59,49 @@ class KyuubiGrpcBackendServiceSuite extends KyuubiFunSuite {
     // without warnings the answer is passed on as it is
     assert(KyuubiGrpcBackendService.withWarnings(observer, Nil) eq observer)
   }
+
+  private class Recorder[T] extends StreamObserver[T] {
+    val answers = scala.collection.mutable.Buffer[T]()
+    var error: Option[Throwable] = None
+    var completed = false
+    override def onNext(r: T): Unit = answers += r
+    override def onError(t: Throwable): Unit = error = Some(t)
+    override def onCompleted(): Unit = completed = true
+  }
+
+  private val unknownSessionId = java.util.UUID.randomUUID().toString
+
+  private def userContext = proto.UserContext.newBuilder().setUserId("alice").build()
+
+  test("a call on a session that does not exist is refused and starts no session") {
+    val service = new KyuubiGrpcBackendService
+    val interrupt = new Recorder[proto.InterruptResponse]
+    service.interrupt(
+      proto.InterruptRequest.newBuilder()
+        .setUserContext(userContext).setSessionId(unknownSessionId).build(),
+      interrupt)
+    val release = new Recorder[proto.ReleaseExecuteResponse]
+    service.releaseExecute(
+      proto.ReleaseExecuteRequest.newBuilder()
+        .setUserContext(userContext).setSessionId(unknownSessionId).build(),
+      release)
+
+    Seq(interrupt.error, release.error).foreach { error =>
+      assert(error.get.asInstanceOf[StatusRuntimeException].getStatus.getCode ===
+        Status.Code.NOT_FOUND)
+    }
+  }
+
+  test("releasing a session that does not exist is done") {
+    val service = new KyuubiGrpcBackendService
+    val release = new Recorder[proto.ReleaseSessionResponse]
+    service.releaseSession(
+      proto.ReleaseSessionRequest.newBuilder()
+        .setUserContext(userContext).setSessionId(unknownSessionId).build(),
+      release)
+
+    assert(release.error.isEmpty)
+    assert(release.completed)
+    assert(release.answers.head.getSessionId === unknownSessionId)
+  }
 }

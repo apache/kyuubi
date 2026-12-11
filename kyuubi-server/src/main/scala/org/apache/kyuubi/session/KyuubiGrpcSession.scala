@@ -20,6 +20,7 @@ package org.apache.kyuubi.session
 import scala.collection.JavaConverters._
 import scala.util.control.NonFatal
 
+import io.grpc.ConnectivityState
 import io.grpc.stub.StreamObserver
 
 import org.apache.kyuubi.{KyuubiSQLException, Logging}
@@ -78,6 +79,18 @@ class KyuubiGrpcSession(
 
   @volatile private[kyuubi] var _client: KyuubiGrpcClient = _
   def client: KyuubiGrpcClient = _client
+
+  /**
+   * Whether the engine is known to be unreachable: the channel to it has failed to connect or is
+   * shut down. It is not known before the first call, a channel connects when it is used.
+   */
+  private[kyuubi] def engineBroken: Boolean = {
+    val current = _client
+    current != null && (current.channel.getState(false) match {
+      case ConnectivityState.TRANSIENT_FAILURE | ConnectivityState.SHUTDOWN => true
+      case _ => false
+    })
+  }
 
   @volatile private var _engineSessionHandle: GrpcSessionHandle = _
 
