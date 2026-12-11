@@ -77,6 +77,18 @@ class EtcdDiscoveryClientSuite extends DiscoveryClientTests {
     // skip test
   }
 
+  test("etcd test: a protected node is a plain key that a new one replaces") {
+    withDiscoveryClient(conf) { discoveryClient =>
+      val path = "/kyuubi_protected/user/default"
+      discoveryClient.createProtectedNode(path, "first".getBytes(StandardCharsets.UTF_8))
+      assert(new String(discoveryClient.getData(path), StandardCharsets.UTF_8) == "first")
+      discoveryClient.createProtectedNode(path, "second".getBytes(StandardCharsets.UTF_8))
+      assert(new String(discoveryClient.getData(path), StandardCharsets.UTF_8) == "second")
+      discoveryClient.delete(path)
+      assert(discoveryClient.pathNonExists(path))
+    }
+  }
+
   test("etcd test: set, get and delete") {
     withDiscoveryClient(conf) { discoveryClient =>
       val path = "/kyuubi"

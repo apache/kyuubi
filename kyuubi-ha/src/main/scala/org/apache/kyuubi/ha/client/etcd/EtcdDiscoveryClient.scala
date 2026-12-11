@@ -310,6 +310,11 @@ class EtcdDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
       ByteSequence.from(initData.getBytes())).get()
   }
 
+  // A key of Etcd has no access control of its own, it is as open as the rest of the keys
+  // to the clients that reach the cluster, and a put replaces the key that was there.
+  override def createProtectedNode(path: String, data: Array[Byte]): Unit =
+    setData(path, data)
+
   override def getAndIncrement(path: String, delta: Int = 1): Int = {
     val lockPath = s"${path}_tmp_for_lock"
     tryWithLock(lockPath, 60 * 1000) {

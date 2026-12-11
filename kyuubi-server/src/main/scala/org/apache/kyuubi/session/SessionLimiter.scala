@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.apache.commons.lang3.StringUtils
 
 import org.apache.kyuubi.KyuubiSQLException
+import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.config.KyuubiConf._
 
 trait SessionLimiter {
   def increment(userIpAddress: UserIpAddress): Unit
@@ -155,6 +157,31 @@ class SessionLimiterWithAccessControlListImpl(
 }
 
 object SessionLimiter {
+
+  /**
+   * The limits of the connections of the interactive sessions an admin configured with
+   * `kyuubi.server.limit.connections.*`, none when nothing is limited or denied.
+   */
+  def forInteractiveSessions(conf: KyuubiConf): Option[SessionLimiter] = {
+    val userLimit = conf.get(SERVER_LIMIT_CONNECTIONS_PER_USER).getOrElse(0)
+    val ipAddressLimit = conf.get(SERVER_LIMIT_CONNECTIONS_PER_IPADDRESS).getOrElse(0)
+    val userIpAddressLimit = conf.get(SERVER_LIMIT_CONNECTIONS_PER_USER_IPADDRESS).getOrElse(0)
+    val unlimitedUsers = conf.get(SERVER_LIMIT_CONNECTIONS_USER_UNLIMITED_LIST).filter(_.nonEmpty)
+    val denyUsers = conf.get(SERVER_LIMIT_CONNECTIONS_USER_DENY_LIST).filter(_.nonEmpty)
+    val denyIps = conf.get(SERVER_LIMIT_CONNECTIONS_IP_DENY_LIST).filter(_.nonEmpty)
+    if (Seq(userLimit, ipAddressLimit, userIpAddressLimit).exists(_ > 0) ||
+      denyUsers.nonEmpty || denyIps.nonEmpty) {
+      Some(apply(
+        userLimit,
+        ipAddressLimit,
+        userIpAddressLimit,
+        unlimitedUsers,
+        denyUsers,
+        denyIps))
+    } else {
+      None
+    }
+  }
 
   def apply(
       userLimit: Int,

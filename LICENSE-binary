@@ -220,6 +220,7 @@ io.grpc:grpc-grpclb
 io.grpc:grpc-netty
 io.grpc:grpc-protobuf-lite
 io.grpc:grpc-protobuf
+io.grpc:grpc-services
 io.grpc:grpc-stub
 io.grpc:grpc-util
 com.google.code.gson:gson

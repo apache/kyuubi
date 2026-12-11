@@ -68,7 +68,11 @@ class SparkProcessBuilder(
     Paths.get(sparkHome, "bin", SPARK_SUBMIT_FILE).toFile.getCanonicalPath
   }
 
-  override def mainClass: String = "org.apache.kyuubi.engine.spark.SparkSQLEngine"
+  override def mainClass: String = if (conf.get(FRONTEND_PROTOCOLS) == Seq("GRPC")) {
+    "org.apache.kyuubi.engine.spark.SparkGrpcEngine"
+  } else {
+    "org.apache.kyuubi.engine.spark.SparkSQLEngine"
+  }
 
   /** The process environment used to detect an in-cluster Kubernetes, overridable in tests. */
   private[spark] def kubernetesEnv: Map[String, String] = sys.env
