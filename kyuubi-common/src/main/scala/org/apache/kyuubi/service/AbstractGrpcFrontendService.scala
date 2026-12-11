@@ -48,6 +48,9 @@ abstract class AbstractGrpcFrontendService(name: String)
 
   protected def fallbackHandler: ServerCallHandler[Array[Byte], Array[Byte]]
 
+  /** Called when a client has connected, `remoteAddress` is what its calls will carry. */
+  protected def onConnectionOpened(remoteAddress: SocketAddress): Unit = {}
+
   /** Called when a connection of a client is closed, `remoteAddress` is what calls carried. */
   protected def onConnectionClosed(remoteAddress: SocketAddress): Unit = {}
 
@@ -62,7 +65,10 @@ abstract class AbstractGrpcFrontendService(name: String)
         .addService(sparkConnectService)
         .intercept(GrpcRemoteAddressInterceptor.INSTANCE)
         .addTransportFilter(new ServerTransportFilter {
-          override def transportReady(attributes: Attributes): Attributes = attributes
+          override def transportReady(attributes: Attributes): Attributes = {
+            onConnectionOpened(attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR))
+            attributes
+          }
 
           override def transportTerminated(attributes: Attributes): Unit =
             onConnectionClosed(attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR))

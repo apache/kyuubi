@@ -52,8 +52,13 @@ class KyuubiGrpcFrontendService(override val serverable: Serverable)
     grpcBackendService.stop()
   }
 
-  override protected def onConnectionClosed(remoteAddress: SocketAddress): Unit =
+  override protected def onConnectionOpened(remoteAddress: SocketAddress): Unit =
+    KyuubiGrpcMetrics.connectionOpened()
+
+  override protected def onConnectionClosed(remoteAddress: SocketAddress): Unit = {
+    KyuubiGrpcMetrics.connectionClosed()
     grpcBackendService.sessionManager.unregisterConnection(remoteAddress)
+  }
 
   override def fallbackHandler: ServerCallHandler[Array[Byte], Array[Byte]] =
     new KyuubiGrpcProxyHandler(grpcBackendService.sessionManager)

@@ -76,6 +76,13 @@ The sessions are set up as the ones of the other frontends are:
 - the limits `kyuubi.server.limit.connections.*` apply to the sessions, one session per `session_id` of a client.
   They count the sessions of this frontend, not the ones of the Thrift and REST frontends of the same server.
 
+## Metrics
+
+When the metrics are enabled, the gRPC frontend reports `kyuubi.grpc.connection.opened` (the connections open now),
+`kyuubi.grpc.connection.total` and `kyuubi.grpc.connection.failed` (the sessions that were refused by a limit or whose
+engine could not be reached, also per user as `kyuubi.grpc.connection.failed.<user>`). The engines are reported
+with the metrics of the engines of the other frontends.
+
 ## Engine token
 
 Every engine listens for Spark Connect on its own port. The server launches it with a random token,

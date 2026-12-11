@@ -256,13 +256,17 @@ class SparkConnectProxySuite extends KyuubiFunSuite {
         .setSessionId(UUID.randomUUID.toString)
         .build())
     assert(invokeUnknown("ext.Plugin/Custom", "hello")._2 == Seq("hello"))
-    assert(frontend.asInstanceOf[TestFrontend].closedConnections.isEmpty)
+    val testFrontend = frontend.asInstanceOf[TestFrontend]
+    assert(testFrontend.closedConnections.isEmpty)
+    // a connection is announced when it is opened, with the address its calls carry
+    assert(testFrontend.openedConnections.size == 1)
 
     clientChannel.shutdownNow()
     clientChannel.awaitTermination(10, TimeUnit.SECONDS)
     eventually {
-      assert(frontend.asInstanceOf[TestFrontend].closedConnections.size == 1)
+      assert(testFrontend.closedConnections.size == 1)
     }
+    assert(testFrontend.closedConnections.peek() == testFrontend.openedConnections.peek())
   }
 
   private def startServices(
@@ -313,7 +317,11 @@ class SparkConnectProxySuite extends KyuubiFunSuite {
 
     def boundPort: Int = server.getPort
 
+    val openedConnections = new ConcurrentLinkedQueue[java.net.SocketAddress]()
     val closedConnections = new ConcurrentLinkedQueue[java.net.SocketAddress]()
+
+    override protected def onConnectionOpened(remoteAddress: java.net.SocketAddress): Unit =
+      openedConnections.add(remoteAddress)
 
     override protected def onConnectionClosed(remoteAddress: java.net.SocketAddress): Unit = {
       closedConnections.add(remoteAddress)

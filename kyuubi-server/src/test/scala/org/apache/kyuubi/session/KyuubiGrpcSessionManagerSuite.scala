@@ -28,6 +28,8 @@ import org.scalatestplus.mockito.MockitoSugar.mock
 import org.apache.kyuubi.{KyuubiFunSuite, KyuubiSQLException}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiConf.{SERVER_LIMIT_CONNECTIONS_PER_USER, SERVER_LIMIT_ENGINE_CREATION}
+import org.apache.kyuubi.metrics.MetricsConstants.GRPC_CONN_FAIL
+import org.apache.kyuubi.metrics.MetricsSystem
 
 class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
 
@@ -195,5 +197,24 @@ class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
     val manager = new SlowOpeningSessionManager(openMillis = 0)
     manager.initialize(KyuubiConf(false).set(SERVER_LIMIT_ENGINE_CREATION, 2))
     assert(manager.engineStartupProcessSemaphore.map(_.availablePermits()) === Some(2))
+  }
+
+  test("the sessions that are refused or fail to open are counted") {
+    val metrics = new MetricsSystem
+    metrics.initialize(KyuubiConf(false))
+    metrics.start()
+    try {
+      val manager = new SlowOpeningSessionManager(openMillis = 0, failFirstOpen = true)
+      manager.initialize(KyuubiConf(false).set(SERVER_LIMIT_CONNECTIONS_PER_USER, 1))
+      // fails to open
+      intercept[IllegalStateException](manager.getOrCreateSession(handleOf("alice"), None))
+      manager.getOrCreateSession(handleOf("alice"), None)
+      // refused by the limit
+      intercept[KyuubiSQLException](manager.getOrCreateSession(handleOf("alice"), None))
+      assert(MetricsSystem.counterValue(GRPC_CONN_FAIL) === Some(2))
+      assert(MetricsSystem.counterValue(s"$GRPC_CONN_FAIL.alice") === Some(2))
+    } finally {
+      metrics.stop()
+    }
   }
 }

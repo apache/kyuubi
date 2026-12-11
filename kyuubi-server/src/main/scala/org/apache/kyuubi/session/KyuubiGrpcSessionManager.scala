@@ -26,6 +26,7 @@ import org.apache.kyuubi.config.KyuubiConf.SERVER_LIMIT_ENGINE_CREATION
 import org.apache.kyuubi.engine.KyuubiApplicationManager
 import org.apache.kyuubi.operation.KyuubiGrpcOperationManager
 import org.apache.kyuubi.plugin.{GroupProvider, PluginLoader, SessionConfAdvisor}
+import org.apache.kyuubi.server.KyuubiGrpcMetrics
 import org.apache.kyuubi.service.GrpcRemoteAddressInterceptor
 
 class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionManager") {
@@ -107,7 +108,13 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
           address.getAddress.getHostAddress
         case _ => ""
       })
-    limiter.foreach(_.increment(userIpAddress))
+    try {
+      limiter.foreach(_.increment(userIpAddress))
+    } catch {
+      case e: Throwable =>
+        KyuubiGrpcMetrics.sessionOpenFailed(sessionKey.userId)
+        throw e
+    }
     try {
       val session = openNewSession(sessionKey)
       limitedSessions.put(sessionKey, userIpAddress)
@@ -115,6 +122,7 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
     } catch {
       case e: Throwable =>
         limiter.foreach(_.decrement(userIpAddress))
+        KyuubiGrpcMetrics.sessionOpenFailed(sessionKey.userId)
         throw e
     }
   }

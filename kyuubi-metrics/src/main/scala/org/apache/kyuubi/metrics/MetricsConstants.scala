@@ -36,6 +36,7 @@ object MetricsConstants {
   final private val THRIFT_HTTP_CONN = KYUUBI + "thrift.http.connection."
   final private val THRIFT_BINARY_CONN = KYUUBI + "thrift.binary.connection."
   final private val REST_CONN = KYUUBI + "rest.connection."
+  final private val GRPC_CONN = KYUUBI + "grpc.connection."
 
   final val THRIFT_SSL_CERT_EXPIRATION = KYUUBI + "thrift.ssl.cert.expiration"
 
@@ -54,6 +55,10 @@ object MetricsConstants {
   final val REST_CONN_OPEN: String = REST_CONN + "opened"
   final val REST_CONN_FAIL: String = REST_CONN + "failed"
   final val REST_CONN_TOTAL: String = REST_CONN + "total"
+
+  final val GRPC_CONN_OPEN: String = GRPC_CONN + "opened"
+  final val GRPC_CONN_FAIL: String = GRPC_CONN + "failed"
+  final val GRPC_CONN_TOTAL: String = GRPC_CONN + "total"
 
   final private val ENGINE = KYUUBI + "engine."
   final val ENGINE_FAIL: String = ENGINE + "failed"
