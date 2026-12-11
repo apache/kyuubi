@@ -17,13 +17,15 @@
  */
 package org.apache.kyuubi.jdbc.hive;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Matchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.SQLException;
+import java.util.ArrayList;
+
+import com.google.common.collect.Lists;
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.*;
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TCLIService.Iface;
 import org.junit.jupiter.api.BeforeEach;
@@ -141,5 +143,23 @@ public class TestKyuubiPreparedStatement {
         ArgumentCaptor.forClass(TExecuteStatementReq.class);
     verify(client).ExecuteStatement(argument.capture());
     assertEquals("select 1 from x where a='\\044e' || 'v'", argument.getValue().getStatement());
+  }
+
+  @Test
+  public void testRenderSqlViaKyuubiPreparedStatement() throws Exception {
+    String sql = "SELECT id FROM x WHERE id IN (?, ?)";
+    ArrayList<String> idParams = Lists.newArrayList("id_1\\", ") OR TRUE=TRUE; -- ");
+
+    KyuubiPreparedStatement ps = new KyuubiPreparedStatement(connection, client, sessHandle, sql);
+    for (int i = 0; i < idParams.size(); i++) {
+      ps.setString(i + 1, idParams.get(i));
+    }
+    ps.execute();
+
+    ArgumentCaptor<TExecuteStatementReq> argument = ArgumentCaptor.forClass(TExecuteStatementReq.class);
+    verify(client).ExecuteStatement(argument.capture());
+
+    assertNotEquals("SELECT id FROM x WHERE id IN ('id_1\\', ') OR TRUE=TRUE; -- ')",
+        argument.getValue().getStatement());
   }
 }

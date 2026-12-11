@@ -199,10 +199,30 @@ public class KyuubiPreparedStatement extends KyuubiStatement implements SQLPrepa
     return newX.toString();
   }
 
+  private int countTrailingBackSlash(String x) {
+    if (x == null || x.isEmpty()) {
+      return 0;
+    }
+
+    int count = 0;
+    for (int i = x.length() - 1; i >= 0; i--) {
+      if (x.charAt(i) == '\\') {
+        count++;
+      } else {
+        break;
+      }
+    }
+    return count;
+  }
+
   @Override
   public void setString(int parameterIndex, String x) throws SQLException {
     x = replaceBackSlashSingleQuote(x);
     x = x.replace("'", "\\'");
+    if ((countTrailingBackSlash(x) % 2) != 0)
+    {
+      x = x + '\\';
+    }
     this.parameters.put(parameterIndex, "'" + x + "'");
   }
 
