@@ -17,17 +17,24 @@
 
 package org.apache.kyuubi.session
 
-import java.net.SocketAddress
-import java.util.concurrent.ConcurrentHashMap
+import java.net.{InetSocketAddress, SocketAddress}
+import java.util.concurrent.{ConcurrentHashMap, Semaphore}
 
 import org.apache.kyuubi.KyuubiSQLException
 import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.config.KyuubiConf.SERVER_LIMIT_ENGINE_CREATION
 import org.apache.kyuubi.engine.KyuubiApplicationManager
 import org.apache.kyuubi.operation.KyuubiGrpcOperationManager
+import org.apache.kyuubi.plugin.{GroupProvider, PluginLoader, SessionConfAdvisor}
+import org.apache.kyuubi.service.GrpcRemoteAddressInterceptor
 
 class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionManager") {
 
   val applicationManager = new KyuubiApplicationManager(None)
+
+  // lazy is required for plugins since the conf is null when this class initialization
+  lazy val sessionConfAdvisor: Seq[SessionConfAdvisor] = PluginLoader.loadSessionConfAdvisor(conf)
+  lazy val groupProvider: GroupProvider = PluginLoader.loadGroupProvider(conf)
 
   override protected def isServer: Boolean = true
 
@@ -36,6 +43,16 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
   override val operationManager: KyuubiGrpcOperationManager = new KyuubiGrpcOperationManager
 
   private val handleToSession = new ConcurrentHashMap[GrpcSessionHandle, KyuubiGrpcSession]
+
+  // The limits of the connections an admin set with kyuubi.server.limit.connections.*, which
+  // count the sessions of this frontend, as the ones of the Thrift and REST frontends count theirs.
+  private var limiter: Option[SessionLimiter] = None
+
+  // What the limiter counted for a session that is open, given back when it closes.
+  private val limitedSessions = new ConcurrentHashMap[SessionHandle, UserIpAddress]()
+
+  // kyuubi.server.limit.engine.creation, the engines that are being started at once
+  var engineStartupProcessSemaphore: Option[Semaphore] = None
 
   // Opening a session blocks until its engine is launched. Concurrent first requests of the same
   // session must wait for each other, otherwise each of them opens a session and launches an
@@ -49,6 +66,9 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
 
   override def initialize(conf: KyuubiConf): Unit = {
     this.conf = conf
+    limiter = SessionLimiter.forInteractiveSessions(conf)
+    engineStartupProcessSemaphore = conf.get(SERVER_LIMIT_ENGINE_CREATION)
+      .filter(_ > 0).map(new Semaphore(_))
     addService(applicationManager)
     super.initialize(conf)
   }
@@ -62,7 +82,7 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
         // another request of the same session may have opened it while this one was waiting
         Option(handleToSession.get(sessionKey)).getOrElse {
           try {
-            val session = openNewSession(sessionKey)
+            val session = openWithinLimits(sessionKey)
             handleToSession.put(sessionKey, session)
             session
           } catch {
@@ -75,9 +95,35 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
     }
   }
 
+  /**
+   * Opens the session if the admin's limits of the connections of its user and client allow
+   * it. The client address is the one of the connection of the request being served.
+   */
+  private def openWithinLimits(sessionKey: GrpcSessionHandle): KyuubiGrpcSession = {
+    val userIpAddress = UserIpAddress(
+      sessionKey.userId,
+      GrpcRemoteAddressInterceptor.get() match {
+        case address: InetSocketAddress if address.getAddress != null =>
+          address.getAddress.getHostAddress
+        case _ => ""
+      })
+    limiter.foreach(_.increment(userIpAddress))
+    try {
+      val session = openNewSession(sessionKey)
+      limitedSessions.put(sessionKey, userIpAddress)
+      session
+    } catch {
+      case e: Throwable =>
+        limiter.foreach(_.decrement(userIpAddress))
+        throw e
+    }
+  }
+
   protected def openNewSession(sessionKey: GrpcSessionHandle): KyuubiGrpcSession = {
     info(s"Opening session $sessionKey")
-    val session = new KyuubiGrpcSession(sessionKey, Map.empty, this.conf.clone, this)
+    // the defaults of the user, `___user___.key`, as the sessions of the other frontends get them
+    val userConf = getConf.getUserDefaults(sessionKey.userId)
+    val session = new KyuubiGrpcSession(sessionKey, Map.empty, userConf, this)
     val handle = session.handle
     try {
       setSession(handle, session)
@@ -97,9 +143,15 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
   }
 
   override def closeSession(handle: SessionHandle): Unit = {
-    super.closeSession(handle)
-    handleToSession.remove(handle)
-    creationLocks.remove(handle)
+    try {
+      super.closeSession(handle)
+      handleToSession.remove(handle)
+      creationLocks.remove(handle)
+    } finally {
+      // given back whatever the close did, the session is not counted any more
+      Option(limitedSessions.remove(handle)).foreach(userIpAddress =>
+        limiter.foreach(_.decrement(userIpAddress)))
+    }
   }
 
   /**

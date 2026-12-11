@@ -25,7 +25,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import org.mockito.Mockito.when
 import org.scalatestplus.mockito.MockitoSugar.mock
 
-import org.apache.kyuubi.KyuubiFunSuite
+import org.apache.kyuubi.{KyuubiFunSuite, KyuubiSQLException}
+import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.config.KyuubiConf.{SERVER_LIMIT_CONNECTIONS_PER_USER, SERVER_LIMIT_ENGINE_CREATION}
 
 class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
 
@@ -151,5 +153,47 @@ class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
     assert(manager.getConnectionSession(closed, Some("alice")) == null)
     assert(manager.getConnectionSession(closed, Some("bob")) == null)
     assert(manager.getConnectionSession(open, Some("alice")) != null)
+  }
+
+  private def handleOf(user: String): GrpcSessionHandle =
+    new GrpcSessionHandle(user, UUID.randomUUID().toString)
+
+  test("the connection limit of a user of the admin applies to its gRPC sessions") {
+    val manager = new SlowOpeningSessionManager(openMillis = 0)
+    manager.initialize(KyuubiConf(false).set(SERVER_LIMIT_CONNECTIONS_PER_USER, 1))
+    val first = handleOf("alice")
+    manager.getOrCreateSession(first, None)
+
+    val e = intercept[KyuubiSQLException](manager.getOrCreateSession(handleOf("alice"), None))
+    assert(e.getMessage.contains("alice"))
+    // the limit is the one of a user, and a session that is used again is not a new one
+    manager.getOrCreateSession(handleOf("bob"), None)
+    manager.getOrCreateSession(first, None)
+    assert(manager.openCount.get() === 2)
+
+    // the session that is closed gives its place back
+    intercept[Exception](manager.closeSession(first))
+    manager.getOrCreateSession(handleOf("alice"), None)
+  }
+
+  test("a session that fails to open does not keep the place it was counted in") {
+    val manager = new SlowOpeningSessionManager(openMillis = 0, failFirstOpen = true)
+    manager.initialize(KyuubiConf(false).set(SERVER_LIMIT_CONNECTIONS_PER_USER, 1))
+    intercept[IllegalStateException](manager.getOrCreateSession(handleOf("alice"), None))
+    manager.getOrCreateSession(handleOf("alice"), None)
+  }
+
+  test("nothing is limited unless the admin limits it") {
+    val manager = new SlowOpeningSessionManager(openMillis = 0)
+    manager.initialize(KyuubiConf(false))
+    (1 to 5).foreach(_ => manager.getOrCreateSession(handleOf("alice"), None))
+    assert(manager.openCount.get() === 5)
+    assert(manager.engineStartupProcessSemaphore.isEmpty)
+  }
+
+  test("the engines that start at once are limited as the admin set") {
+    val manager = new SlowOpeningSessionManager(openMillis = 0)
+    manager.initialize(KyuubiConf(false).set(SERVER_LIMIT_ENGINE_CREATION, 2))
+    assert(manager.engineStartupProcessSemaphore.map(_.availablePermits()) === Some(2))
   }
 }

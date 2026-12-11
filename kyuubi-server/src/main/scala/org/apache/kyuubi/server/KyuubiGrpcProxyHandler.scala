@@ -45,6 +45,7 @@ class KyuubiGrpcProxyHandler(sessionManager: KyuubiGrpcSessionManager)
             "because the connection has no established Spark Connect session")
         .asRuntimeException()
     }
+    session.touch()
     ResolvedProxyCall(session.client.channel)
   }
 }

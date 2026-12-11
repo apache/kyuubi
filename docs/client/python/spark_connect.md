@@ -67,6 +67,15 @@ When authentication is enabled the user comes from the credentials. A `user_id` 
 Without authentication the `user_id` of the request is trusted. With authentication but without TLS the server
 logs a warning that the credentials travel in clear text.
 
+## Settings of the admin
+
+The sessions are set up as the ones of the other frontends are:
+
+- the defaults of a user, `___user___.key=value`, and the overlay of the `kyuubi.session.conf.advisor` plugins
+  are applied, as well as `kyuubi.engine.doAs.enabled` and `kyuubi.session.group.provider`;
+- the limits `kyuubi.server.limit.connections.*` apply to the sessions, one session per `session_id` of a client.
+  They count the sessions of this frontend, not the ones of the Thrift and REST frontends of the same server.
+
 ## Engine token
 
 Every engine listens for Spark Connect on its own port. The server launches it with a random token,

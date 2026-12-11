@@ -47,7 +47,9 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
       req: proto.ExecutePlanRequest,
       respObserver: StreamObserver[proto.ExecutePlanResponse]): Unit = forward(respObserver) {
     val session = resolveSession(req.getUserContext, req.getSessionId, observedSessionId(req))
-    session.client.astub.executePlan(normalized(req, session), respObserver)
+    serve(session, respObserver) { tracked =>
+      session.client.astub.executePlan(normalized(req, session), tracked)
+    }
   }
 
   override def analyzePlan(
@@ -121,7 +123,9 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
       req: proto.ReattachExecuteRequest,
       respObserver: StreamObserver[proto.ExecutePlanResponse]): Unit = forward(respObserver) {
     val session = resolveSession(req.getUserContext, req.getSessionId, observedSessionId(req))
-    session.client.astub.reattachExecute(normalized(req, session), respObserver)
+    serve(session, respObserver) { tracked =>
+      session.client.astub.reattachExecute(normalized(req, session), tracked)
+    }
   }
 
   override def releaseExecute(
@@ -188,7 +192,19 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
         }
         s
       }
+    // every call counts as use of the session, as it does with the operations of a Thrift one
+    session.touch()
     session
+  }
+
+  /**
+   * Serves a call whose answer can last long, such as the result of a query: the session is
+   * not idle until the answer is complete.
+   */
+  private def serve[T](session: KyuubiGrpcSession, respObserver: StreamObserver[T])(
+      call: StreamObserver[T] => Unit): Unit = {
+    val tracked = session.track(respObserver)
+    forward(tracked)(call(tracked))
   }
 
   private def normalizeUserContext(

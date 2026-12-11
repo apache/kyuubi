@@ -1042,7 +1042,7 @@ object KyuubiConf {
   val FRONTEND_GRPC_BIND_HOST: ConfigEntry[Option[String]] =
     buildConf("kyuubi.frontend.grpc.bind.host")
       .doc("Hostname or IP of the machine on which to run the gRPC frontend service.")
-      .version("1.13.0")
+      .version("1.14.0")
       .audience(SERVER)
       .immutable
       .fallbackConf(FRONTEND_BIND_HOST)
@@ -1050,7 +1050,7 @@ object KyuubiConf {
   val FRONTEND_GRPC_BIND_PORT: ConfigEntry[Int] =
     buildConf("kyuubi.frontend.grpc.bind.port")
       .doc("Port of the machine on which to run the gRPC frontend service.")
-      .version("1.13.0")
+      .version("1.14.0")
       .audience(SERVER)
       .immutable
       .intConf
@@ -1060,7 +1060,7 @@ object KyuubiConf {
   val FRONTEND_GRPC_MAX_MESSAGE_SIZE: ConfigEntry[Int] =
     buildConf("kyuubi.frontend.grpc.max.message.size")
       .doc("Maximum message size in bytes a gRPC frontend service are allowed.")
-      .version("1.13.0")
+      .version("1.14.0")
       .audience(SERVER)
       .immutable
       .fallbackConf(FRONTEND_MAX_MESSAGE_SIZE)
@@ -1071,7 +1071,7 @@ object KyuubiConf {
         "service. TLS is enabled when both this and " +
         "kyuubi.frontend.grpc.ssl.private.key.path are set. Credentials of the " +
         "authentication are sent in clear text without TLS.")
-      .version("1.13.0")
+      .version("1.14.0")
       .audience(SERVER)
       .immutable
       .stringConf
@@ -1081,7 +1081,7 @@ object KyuubiConf {
     buildConf("kyuubi.frontend.grpc.ssl.private.key.path")
       .doc("Path of the PEM file with the unencrypted PKCS#8 private key of the gRPC " +
         "frontend service certificate.")
-      .version("1.13.0")
+      .version("1.14.0")
       .audience(SERVER)
       .immutable
       .stringConf

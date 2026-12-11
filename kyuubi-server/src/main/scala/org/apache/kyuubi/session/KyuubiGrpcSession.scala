@@ -17,9 +17,12 @@
 
 package org.apache.kyuubi.session
 
+import scala.collection.JavaConverters._
 import scala.util.control.NonFatal
 
-import org.apache.kyuubi.KyuubiSQLException
+import io.grpc.stub.StreamObserver
+
+import org.apache.kyuubi.{KyuubiSQLException, Logging}
 import org.apache.kyuubi.client.KyuubiGrpcClient
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiConf._
@@ -30,6 +33,7 @@ import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
 import org.apache.kyuubi.ha.client.ServiceNodeInfo
 import org.apache.kyuubi.operation.{Operation, OperationHandle}
 import org.apache.kyuubi.operation.log.OperationLog
+import org.apache.kyuubi.plugin.SessionConfAdvisor
 import org.apache.kyuubi.session.SessionType.SessionType
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
 
@@ -47,7 +51,11 @@ class KyuubiGrpcSession(
 
   override val handle: GrpcSessionHandle = sessionKey
 
-  private[kyuubi] val optimizedConf: Map[String, String] = normalizedConf
+  // what the admin set for the user, read before the session conf can change it
+  private val doAsEnabled: Boolean = sessionConf.get(ENGINE_DO_AS_ENABLED)
+
+  private[kyuubi] val optimizedConf: Map[String, String] =
+    KyuubiGrpcSession.applyConfAdvisors(sessionManager.sessionConfAdvisor, user, normalizedConf)
 
   optimizedConf.foreach {
     case (USE_CATALOG, _) =>
@@ -60,10 +68,11 @@ class KyuubiGrpcSession(
   lazy val engine: EngineRef = new EngineRef(
     sessionConf,
     user,
-    true,
-    new HadoopGroupProvider(),
+    doAsEnabled,
+    sessionManager.groupProvider,
     handle.sessionId,
-    sessionManager.applicationManager)
+    sessionManager.applicationManager,
+    sessionManager.engineStartupProcessSemaphore)
   private[kyuubi] val launchEngineOp = sessionManager.operationManager
     .newLaunchEngineOperation(this, sessionConf.get(SESSION_ENGINE_LAUNCH_ASYNC))
 
@@ -78,6 +87,20 @@ class KyuubiGrpcSession(
   def engineWarnings: Seq[String] = _engineWarnings
 
   @volatile private var openSessionError: Option[Throwable] = None
+
+  private val calls = new GrpcCallTracker(() => withAcquireRelease()(()))
+
+  /** Records that the client used the session, which is what its idle timeout counts from. */
+  private[kyuubi] def touch(): Unit = withAcquireRelease()(())
+
+  /** The observer to answer a call of the session with, it is not idle until the call ends. */
+  private[kyuubi] def track[T](observer: StreamObserver[T]): StreamObserver[T] =
+    calls.track(observer)
+
+  // The calls to the engine are not operations of this session, so the operations alone do not
+  // tell whether a client is still working: a call in progress does.
+  override def getNoOperationTime: Long =
+    if (calls.activeCalls > 0) 0 else super.getNoOperationTime
 
   override def open(): Unit = {
     // we should call super.open before running launch engine operation
@@ -222,5 +245,29 @@ class KyuubiGrpcSession(
         case NonFatal(e) => warn(s"Error on removing the token of ${engine.engineSpace}", e)
       }
     }
+  }
+}
+
+object KyuubiGrpcSession extends Logging {
+
+  /**
+   * The conf of a session with what the session conf advisors of the admin add to it. Every
+   * advisor is given the conf the client sent, and the overlays are applied in their order.
+   */
+  private[kyuubi] def applyConfAdvisors(
+      advisors: Seq[SessionConfAdvisor],
+      user: String,
+      conf: Map[String, String]): Map[String, String] = {
+    val overlays = advisors.flatMap { advisor =>
+      val overlay = advisor.getConfOverlay(user, conf.asJava)
+      if (overlay == null) {
+        warn(s"the server plugin ${advisor.getClass.getName} returned null for user: $user, " +
+          "ignore it")
+        None
+      } else {
+        Some(overlay.asScala.toMap)
+      }
+    }
+    overlays.foldLeft(conf)(_ ++ _)
   }
 }
