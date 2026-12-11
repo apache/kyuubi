@@ -17,10 +17,12 @@
 
 package org.apache.kyuubi.session
 
+import java.net.InetSocketAddress
 import java.util.UUID
 import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 import java.util.concurrent.atomic.AtomicInteger
 
+import org.mockito.Mockito.when
 import org.scalatestplus.mockito.MockitoSugar.mock
 
 import org.apache.kyuubi.KyuubiFunSuite
@@ -99,5 +101,55 @@ class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
     assert(manager.openCount.get() == 2)
     assert(manager.getOrCreateSession(sessionKey, None) eq session)
     assert(manager.openCount.get() == 2)
+  }
+
+  private def sessionOf(user: String): KyuubiGrpcSession = {
+    val session = mock[KyuubiGrpcSession]
+    when(session.user).thenReturn(user)
+    session
+  }
+
+  test("users behind one address get their own session of the connection") {
+    val manager = new KyuubiGrpcSessionManager
+    val address = new InetSocketAddress("10.0.0.1", 40000)
+    val (alice, bob) = (sessionOf("alice"), sessionOf("bob"))
+    manager.registerConnectionSession(address, Some("alice"), alice)
+    manager.registerConnectionSession(address, Some("bob"), bob)
+
+    assert(manager.getConnectionSession(address, Some("alice")) eq alice)
+    assert(manager.getConnectionSession(address, Some("bob")) eq bob)
+    assert(manager.getConnectionSession(address, Some("carol")) == null)
+  }
+
+  test("a session registered without authentication is not served to an authenticated user") {
+    val manager = new KyuubiGrpcSessionManager
+    val address = new InetSocketAddress("10.0.0.1", 40000)
+    manager.registerConnectionSession(address, None, sessionOf("alice"))
+
+    assert(manager.getConnectionSession(address, Some("alice")) == null)
+    assert(manager.getConnectionSession(address, None) != null)
+  }
+
+  test("a session of another owner is never served") {
+    val manager = new KyuubiGrpcSessionManager
+    val address = new InetSocketAddress("10.0.0.1", 40000)
+    manager.registerConnectionSession(address, Some("bob"), sessionOf("alice"))
+
+    assert(manager.getConnectionSession(address, Some("bob")) == null)
+  }
+
+  test("closing a connection forgets its sessions only") {
+    val manager = new KyuubiGrpcSessionManager
+    val closed = new InetSocketAddress("10.0.0.1", 40000)
+    val open = new InetSocketAddress("10.0.0.1", 40001)
+    manager.registerConnectionSession(closed, Some("alice"), sessionOf("alice"))
+    manager.registerConnectionSession(closed, Some("bob"), sessionOf("bob"))
+    manager.registerConnectionSession(open, Some("alice"), sessionOf("alice"))
+
+    manager.unregisterConnection(closed)
+
+    assert(manager.getConnectionSession(closed, Some("alice")) == null)
+    assert(manager.getConnectionSession(closed, Some("bob")) == null)
+    assert(manager.getConnectionSession(open, Some("alice")) != null)
   }
 }

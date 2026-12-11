@@ -17,7 +17,7 @@
 
 package org.apache.kyuubi.service
 
-import java.net.{InetAddress, InetSocketAddress}
+import java.net.{InetAddress, InetSocketAddress, SocketAddress}
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -48,6 +48,9 @@ abstract class AbstractGrpcFrontendService(name: String)
 
   protected def fallbackHandler: ServerCallHandler[Array[Byte], Array[Byte]]
 
+  /** Called when a connection of a client is closed, `remoteAddress` is what calls carried. */
+  protected def onConnectionClosed(remoteAddress: SocketAddress): Unit = {}
+
   override def initialize(conf: KyuubiConf): Unit = {
     this.conf = conf
     try {
@@ -58,6 +61,12 @@ abstract class AbstractGrpcFrontendService(name: String)
         .addService(ProtoReflectionService.newInstance)
         .addService(sparkConnectService)
         .intercept(GrpcRemoteAddressInterceptor.INSTANCE)
+        .addTransportFilter(new ServerTransportFilter {
+          override def transportReady(attributes: Attributes): Attributes = attributes
+
+          override def transportTerminated(attributes: Attributes): Unit =
+            onConnectionClosed(attributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR))
+        })
         .fallbackHandlerRegistry(
           new GrpcProxyServerCallHandler.PassthroughHandlerRegistry(fallbackHandler))
       // Added last so that it runs first: no call reaches a handler without being authenticated.

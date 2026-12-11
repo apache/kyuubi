@@ -42,7 +42,10 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
   // engine, while requests of different sessions must not block each other.
   private val creationLocks = new ConcurrentHashMap[GrpcSessionHandle, AnyRef]()
 
-  private val connectionToSession = new ConcurrentHashMap[SocketAddress, KyuubiGrpcSession]()
+  // Keyed by the user as well: behind a load balancer or NAT the calls of several users arrive
+  // from one address, and a call must never be routed to the session of another user.
+  private val connectionToSession =
+    new ConcurrentHashMap[(SocketAddress, Option[String]), KyuubiGrpcSession]()
 
   override def initialize(conf: KyuubiConf): Unit = {
     this.conf = conf
@@ -99,16 +102,35 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
     creationLocks.remove(handle)
   }
 
+  /**
+   * Remembers the session of the connection for the calls that carry no user context, which
+   * are proxied as they are. `authenticatedUser` is the user the transport authenticated, none
+   * when authentication is disabled.
+   */
   private[kyuubi] def registerConnectionSession(
       remoteAddress: SocketAddress,
+      authenticatedUser: Option[String],
       session: KyuubiGrpcSession): Unit = {
     if (remoteAddress != null) {
-      connectionToSession.put(remoteAddress, session)
+      connectionToSession.put((remoteAddress, authenticatedUser), session)
     }
   }
 
-  private[kyuubi] def getConnectionSession(remoteAddress: SocketAddress): KyuubiGrpcSession = {
-    if (remoteAddress == null) null else connectionToSession.get(remoteAddress)
+  private[kyuubi] def getConnectionSession(
+      remoteAddress: SocketAddress,
+      authenticatedUser: Option[String]): KyuubiGrpcSession = {
+    if (remoteAddress == null) {
+      null
+    } else {
+      val session = connectionToSession.get((remoteAddress, authenticatedUser))
+      // the key already says so, the owner is checked again as the last line of defence
+      if (session != null && authenticatedUser.forall(_ == session.user)) session else null
+    }
+  }
+
+  /** Forgets what is known about a connection that is closed, its address can be reused. */
+  private[kyuubi] def unregisterConnection(remoteAddress: SocketAddress): Unit = {
+    connectionToSession.keySet().removeIf(_._1 == remoteAddress)
   }
 
   private[kyuubi] def unregisterConnectionSession(session: KyuubiGrpcSession): Unit = {

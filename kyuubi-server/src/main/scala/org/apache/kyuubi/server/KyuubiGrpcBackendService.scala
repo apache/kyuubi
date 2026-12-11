@@ -172,10 +172,15 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
         val s = sessionManager.getOrCreateSession(
           new GrpcSessionHandle(requestedUser, sessionId),
           previouslyObservedSessionId)
-        sessionManager.registerConnectionSession(GrpcRemoteAddressInterceptor.get(), s)
+        sessionManager.registerConnectionSession(
+          GrpcRemoteAddressInterceptor.get(),
+          GrpcAuthenticationInterceptor.authenticatedUser(),
+          s)
         s
       } else {
-        val s = sessionManager.getConnectionSession(GrpcRemoteAddressInterceptor.get())
+        val s = sessionManager.getConnectionSession(
+          GrpcRemoteAddressInterceptor.get(),
+          GrpcAuthenticationInterceptor.authenticatedUser())
         if (s == null) {
           throw Status.UNIMPLEMENTED
             .withDescription("Unable to resolve the engine without a user context")

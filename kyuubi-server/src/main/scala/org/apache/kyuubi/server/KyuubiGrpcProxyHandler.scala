@@ -19,7 +19,7 @@ package org.apache.kyuubi.server
 
 import io.grpc.{Grpc, ServerCall, Status}
 
-import org.apache.kyuubi.service.{GrpcProxyServerCallHandler, ResolvedProxyCall}
+import org.apache.kyuubi.service.{GrpcAuthenticationInterceptor, GrpcProxyServerCallHandler, ResolvedProxyCall}
 import org.apache.kyuubi.session.KyuubiGrpcSessionManager
 
 /**
@@ -35,7 +35,8 @@ class KyuubiGrpcProxyHandler(sessionManager: KyuubiGrpcSessionManager)
       serverCall: ServerCall[Array[Byte], Array[Byte]],
       firstMessage: Array[Byte]): ResolvedProxyCall = {
     val session = sessionManager.getConnectionSession(
-      serverCall.getAttributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR))
+      serverCall.getAttributes.get(Grpc.TRANSPORT_ATTR_REMOTE_ADDR),
+      GrpcAuthenticationInterceptor.authenticatedUser())
     if (session == null) {
       throw Status.UNIMPLEMENTED
         .withDescription(

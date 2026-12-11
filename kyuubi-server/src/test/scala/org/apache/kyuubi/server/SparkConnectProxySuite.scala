@@ -18,6 +18,7 @@
 package org.apache.kyuubi.server
 
 import java.nio.charset.StandardCharsets.UTF_8
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.{ConcurrentHashMap, ConcurrentLinkedQueue, CountDownLatch, TimeUnit}
 
@@ -26,7 +27,7 @@ import scala.collection.JavaConverters._
 import io.grpc._
 import io.grpc.MethodDescriptor.MethodType
 import io.grpc.netty.NettyServerBuilder
-import io.grpc.stub.StreamObserver
+import io.grpc.stub.{MetadataUtils, StreamObserver}
 
 import org.apache.kyuubi.KyuubiFunSuite
 import org.apache.kyuubi.client.KyuubiGrpcClient
@@ -34,6 +35,7 @@ import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiConf._
 import org.apache.kyuubi.service.{AbstractBackendService, AbstractFrontendService, AbstractGrpcFrontendService, GrpcProxyServerCallHandler, Serverable, Service}
 import org.apache.kyuubi.service.GrpcProxyServerCallHandler.byteMarshaller
+import org.apache.kyuubi.service.authentication.PasswdAuthenticationProvider
 import org.apache.kyuubi.session.{GrpcSessionHandle, KyuubiGrpcSession, KyuubiGrpcSessionManager, SessionHandle}
 import org.apache.kyuubi.shaded.spark.connect.proto
 
@@ -212,7 +214,61 @@ class SparkConnectProxySuite extends KyuubiFunSuite {
     assert(status.getCode == Status.Code.UNIMPLEMENTED && echoes.isEmpty)
   }
 
-  private def startServices(mockEngine: MockEngine, manager: KyuubiGrpcSessionManager): Unit = {
+  test("the session of a connection is not served to another user of that connection") {
+    val mockEngine = new MockEngine()
+    val testSessionManager = new TestSessionManager()
+    val conf = KyuubiConf()
+      .set(AUTHENTICATION_METHOD, Seq("CUSTOM"))
+      .set(AUTHENTICATION_CUSTOM_CLASS, classOf[AcceptAllPasswdProvider].getName)
+    startServices(mockEngine, testSessionManager, conf)
+
+    def basic(user: String): Metadata = {
+      val headers = new Metadata()
+      headers.put(
+        Metadata.Key.of("authorization", Metadata.ASCII_STRING_MARSHALLER),
+        "Basic " + Base64.getEncoder.encodeToString(s"$user:pw".getBytes(UTF_8)))
+      headers
+    }
+
+    // Alice establishes a session on the connection, Bob shares the address with her
+    proto.SparkConnectServiceGrpc.newBlockingStub(clientChannel)
+      .withInterceptors(MetadataUtils.newAttachHeadersInterceptor(basic("alice")))
+      .config(proto.ConfigRequest.newBuilder
+        .setUserContext(proto.UserContext.newBuilder.setUserId("alice").build())
+        .setSessionId(UUID.randomUUID.toString)
+        .build())
+
+    val (bobStatus, bobEchoes) = invokeUnknown("ext.Plugin/Custom", "hello", basic("bob"))
+    assert(bobStatus.getCode == Status.Code.UNIMPLEMENTED && bobEchoes.isEmpty)
+
+    val (aliceStatus, aliceEchoes) = invokeUnknown("ext.Plugin/Custom", "hello", basic("alice"))
+    assert(aliceStatus.getCode == Status.Code.OK && aliceEchoes == Seq("hello"))
+  }
+
+  test("what is known about a connection is dropped when the connection is closed") {
+    val mockEngine = new MockEngine()
+    val testSessionManager = new TestSessionManager()
+    startServices(mockEngine, testSessionManager)
+
+    proto.SparkConnectServiceGrpc.newBlockingStub(clientChannel)
+      .config(proto.ConfigRequest.newBuilder
+        .setUserContext(proto.UserContext.newBuilder.setUserId("alice").build())
+        .setSessionId(UUID.randomUUID.toString)
+        .build())
+    assert(invokeUnknown("ext.Plugin/Custom", "hello")._2 == Seq("hello"))
+    assert(frontend.asInstanceOf[TestFrontend].closedConnections.isEmpty)
+
+    clientChannel.shutdownNow()
+    clientChannel.awaitTermination(10, TimeUnit.SECONDS)
+    eventually {
+      assert(frontend.asInstanceOf[TestFrontend].closedConnections.size == 1)
+    }
+  }
+
+  private def startServices(
+      mockEngine: MockEngine,
+      manager: KyuubiGrpcSessionManager,
+      conf: KyuubiConf = KyuubiConf()): Unit = {
     mockServer = NettyServerBuilder.forPort(0)
       .addService(proto.SparkConnectServiceGrpc.bindService(mockEngine))
       .fallbackHandlerRegistry(
@@ -225,7 +281,6 @@ class SparkConnectProxySuite extends KyuubiFunSuite {
     }
 
     frontend = new TestFrontend(backend)
-    val conf = KyuubiConf()
     conf.set(FRONTEND_GRPC_BIND_HOST, Some("127.0.0.1"))
     conf.set(FRONTEND_GRPC_BIND_PORT, 0)
     backend.initialize(conf)
@@ -257,9 +312,19 @@ class SparkConnectProxySuite extends KyuubiFunSuite {
       new KyuubiGrpcProxyHandler(backend.sessionManager)
 
     def boundPort: Int = server.getPort
+
+    val closedConnections = new ConcurrentLinkedQueue[java.net.SocketAddress]()
+
+    override protected def onConnectionClosed(remoteAddress: java.net.SocketAddress): Unit = {
+      closedConnections.add(remoteAddress)
+      backend.sessionManager.unregisterConnection(remoteAddress)
+    }
   }
 
-  private def invokeUnknown(methodName: String, payload: String): (Status, Seq[String]) = {
+  private def invokeUnknown(
+      methodName: String,
+      payload: String,
+      headers: Metadata = new Metadata()): (Status, Seq[String]) = {
     val methodDescriptor = MethodDescriptor.newBuilder(byteMarshaller, byteMarshaller)
       .setFullMethodName(methodName)
       .setType(MethodType.SERVER_STREAMING)
@@ -277,7 +342,7 @@ class SparkConnectProxySuite extends KyuubiFunSuite {
           latch.countDown()
         }
       },
-      new Metadata())
+      headers)
     call.request(100)
     call.sendMessage(payload.getBytes(UTF_8))
     call.halfClose()
@@ -490,4 +555,8 @@ class SparkConnectProxySuite extends KyuubiFunSuite {
       respObserver.onCompleted()
     }
   }
+}
+
+class AcceptAllPasswdProvider extends PasswdAuthenticationProvider {
+  override def authenticate(user: String, password: String): Unit = {}
 }

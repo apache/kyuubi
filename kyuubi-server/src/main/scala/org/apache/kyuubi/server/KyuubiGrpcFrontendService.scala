@@ -17,6 +17,8 @@
 
 package org.apache.kyuubi.server
 
+import java.net.SocketAddress
+
 import io.grpc.{BindableService, ServerCallHandler}
 
 import org.apache.kyuubi.config.KyuubiConf
@@ -49,6 +51,9 @@ class KyuubiGrpcFrontendService(override val serverable: Serverable)
     super.stop()
     grpcBackendService.stop()
   }
+
+  override protected def onConnectionClosed(remoteAddress: SocketAddress): Unit =
+    grpcBackendService.sessionManager.unregisterConnection(remoteAddress)
 
   override def fallbackHandler: ServerCallHandler[Array[Byte], Array[Byte]] =
     new KyuubiGrpcProxyHandler(grpcBackendService.sessionManager)
