@@ -213,7 +213,7 @@ object SparkGrpcEngine extends Logging {
     _sparkConf = new SparkConf()
     _kyuubiConf = KyuubiConf()
     _sparkConf.setIfMissing("spark.master", "local")
-    _sparkConf.setIfMissing("spark.connect.grpc.binding.port", "0")
+    SparkConnectSetup.sparkConfOverrides(_sparkConf).foreach { case (k, v) => _sparkConf.set(k, v) }
 
     val defaultCat = if (KyuubiSparkUtil.hiveClassesArePresent) "hive" else "in-memory"
     _sparkConf.setIfMissing("spark.sql.catalogImplementation", defaultCat)
@@ -269,10 +269,8 @@ object SparkGrpcEngine extends Logging {
   }
 
   def main(args: Array[String]): Unit = {
-    if (KyuubiSparkUtil.SPARK_ENGINE_RUNTIME_VERSION < "4.0") {
-      throw new IllegalStateException(s"SparkGrocEngine requires Spark 4.0, " +
-        s"but ${KyuubiSparkUtil.SPARK_ENGINE_RUNTIME_VERSION} is detected")
-    }
+    SparkConnectSetup.requireConnectAvailable()
+    SparkConnectSetup.checkAuthenticateToken(_sparkConf)
     var spark: SparkSession = null
     try {
       spark = createSpark()

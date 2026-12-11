@@ -17,9 +17,6 @@
 
 package org.apache.kyuubi.engine.spark
 
-import org.apache.spark.sql.connect.KyuubiSparkConnectService
-import org.apache.spark.sql.connect.service.SparkConnectService
-
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.ha.client.{EngineServiceDiscovery, ServiceDiscovery}
 import org.apache.kyuubi.service.{AbstractFrontendService, Serverable, Service}
@@ -27,8 +24,6 @@ import org.apache.kyuubi.service.{AbstractFrontendService, Serverable, Service}
 class SparkGrpcFrontendService(
     override val serverable: Serverable)
   extends AbstractFrontendService("SparkGrpcFrontend") {
-
-  private lazy val sc = be.asInstanceOf[SparkGrpcBackendService].sparkSession.sparkContext
 
   var _connectionUrl: String = _
 
@@ -44,8 +39,8 @@ class SparkGrpcFrontendService(
 
   override def initialize(conf: KyuubiConf): Unit = {
     this.conf = conf
-    SparkConnectService.start(sc)
-    val (host, port) = KyuubiSparkConnectService.hostAndPort
+    // Spark Connect is started by the driver plugin, see SparkConnectSetup
+    val (host, port) = SparkConnectSetup.boundEndpoint()
     _connectionUrl = s"$host:$port"
     super.initialize(conf)
   }
