@@ -69,12 +69,12 @@ They are valid for relatively short period. So, we always need to refresh it for
 
 ## Configurations
 
-|                  Key                   |                                          Default                                           |                                                                                          Meaning                                                                                          |                Since                 |
-|----------------------------------------|--------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------|
-| <code>kyuubi.kinit.principal</code>    | <div style='width: 80pt;word-wrap: break-word;white-space: normal'>&lt;undefined&gt;</div> | <div style='width: 200pt;word-wrap: break-word;white-space: normal'>Name of the Kerberos principal.</div>                                                                                 | <div style='width: 20pt'>1.0.0</div> |
-| <code>kyuubi.kinit.keytab</code>       | <div style='width: 80pt;word-wrap: break-word;white-space: normal'>&lt;undefined&gt;</div> | <div style='width: 200pt;word-wrap: break-word;white-space: normal'>Location of Kyuubi server's keytab.</div>                                                                             | <div style='width: 20pt'>1.0.0</div> |
-| <code>kyuubi.kinit.interval</code>     | <div style='width: 80pt;word-wrap: break-word;white-space: normal'>PT1H</div>              | <div style='width: 200pt;word-wrap: break-word;white-space: normal'>How often will Kyuubi server run `kinit -kt [keytab] [principal]` to renew the local Kerberos credentials cache</div> | <div style='width: 20pt'>1.0.0</div> |
-| <code>kyuubi.kinit.max.attempts</code> | <div style='width: 80pt;word-wrap: break-word;white-space: normal'>10</div>                | <div style='width: 200pt;word-wrap: break-word;white-space: normal'>How many times will `kinit` process retry</div>                                                                       | <div style='width: 20pt'>1.0.0</div> |
+|            Key            |    Default    |                                                     Meaning                                                     | Since |
+|---------------------------|---------------|-----------------------------------------------------------------------------------------------------------------|-------|
+| kyuubi.kinit.principal    | `<undefined>` | Name of the Kerberos principal.                                                                                 | 1.0.0 |
+| kyuubi.kinit.keytab       | `<undefined>` | Location of Kyuubi server's keytab.                                                                             | 1.0.0 |
+| kyuubi.kinit.interval     | `PT1H`        | How often will Kyuubi server run `kinit -kt [keytab] [principal]` to renew the local Kerberos credentials cache | 1.0.0 |
+| kyuubi.kinit.max.attempts | `10`          | How many times will `kinit` process retry                                                                       | 1.0.0 |
 
 When working with a Kerberos-enabled Hadoop cluster, we should ensure that `hadoop.security.authentication`
 is set to `KERBEROS` in `$HADOOP_CONF_DIR/core-site.xml` or `$KYUUBI_HOME/conf/kyuubi-defaults.conf`.
