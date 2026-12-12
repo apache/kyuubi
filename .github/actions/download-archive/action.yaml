@@ -45,7 +45,7 @@ runs:
         echo "path=$path" >> "$GITHUB_OUTPUT"
     - name: Cache archive
       id: cache
-      uses: actions/cache@v6
+      uses: actions/cache/restore@v6
       with:
         path: ${{ steps.archive.outputs.path }}
         key: ${{ inputs.url }}
@@ -61,6 +61,14 @@ runs:
         # failed or partial download never populates the cached archive path.
         curl -fSL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$ARCHIVE_PATH.tmp" "$URL"
         mv "$ARCHIVE_PATH.tmp" "$ARCHIVE_PATH"
+    # Only master pushes save, so PR refs do not each hold their own copy of the same
+    # archives and evict master's from the repository cache quota.
+    - name: Save archive cache
+      if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.archive.outputs.path }}
+        key: ${{ inputs.url }}
     - name: Extract archive
       if: inputs.untar-dir != ''
       shell: bash
