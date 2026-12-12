@@ -27,6 +27,7 @@ import static org.mockito.Mockito.mock;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.Calendar;
 import java.util.TimeZone;
 import java.util.stream.Stream;
@@ -55,13 +56,55 @@ public class ResultSetTimestampTest {
       throws SQLException {
     Timestamp timestamp = Timestamp.valueOf(value);
     ResultSet resultSet = resultSet(format, timestamp);
-    Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+    Calendar calendar = Calendar.getInstance();
 
     assertEquals(timestamp, resultSet.getTimestamp(1, calendar));
     assertEquals(timestamp, resultSet.getTimestamp("col", calendar));
     assertEquals(timestamp, resultSet.getTimestamp(1, null));
     assertEquals(timestamp, resultSet.getTimestamp("col", null));
     assertEquals(Timestamp.valueOf(value), timestamp);
+  }
+
+  static Stream<Arguments> calendarTimestampCases() {
+    String[][] cases = {
+      {"2026-11-11 12:00:00.123456", "UTC", "2026-11-11T12:00:00.123456Z"},
+      {"2026-11-11 12:00:00.123456", "Asia/Shanghai", "2026-11-11T04:00:00.123456Z"},
+      {"2026-11-11 12:00:00.000000001", "America/New_York", "2026-11-11T17:00:00.000000001Z"},
+      {"2026-11-11 12:00:00.123", "Asia/Kathmandu", "2026-11-11T06:15:00.123Z"},
+      {"1969-01-01 00:00:00.987654321", "Asia/Shanghai", "1968-12-31T16:00:00.987654321Z"},
+      {"2026-03-08 02:30:00.123456", "America/New_York", "2026-03-08T07:30:00.123456Z"},
+      {"2026-11-01 01:30:00.123456", "America/New_York", "2026-11-01T05:30:00.123456Z"}
+    };
+    return Stream.of("thrift", "arrow")
+        .flatMap(
+            format ->
+                Stream.of(false, true)
+                    .flatMap(
+                        asString ->
+                            Stream.of(cases)
+                                .map(
+                                    value ->
+                                        Arguments.of(
+                                            format, asString, value[0], value[1], value[2]))));
+  }
+
+  @ParameterizedTest
+  @MethodSource("calendarTimestampCases")
+  public void testCalendarTimestampUsesTimeZone(
+      String format, boolean asString, String value, String timeZone, String expected)
+      throws SQLException {
+    Timestamp timestamp = Timestamp.valueOf(value);
+    ResultSet resultSet = resultSet(format, asString ? value : timestamp);
+    Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone(timeZone));
+    long calendarTime = calendar.getTimeInMillis();
+    Timestamp expectedTimestamp = Timestamp.from(Instant.parse(expected));
+
+    assertEquals(expectedTimestamp, resultSet.getTimestamp(1, calendar));
+    assertEquals(expectedTimestamp, resultSet.getTimestamp("col", calendar));
+    assertEquals(timestamp, resultSet.getTimestamp(1, null));
+    assertEquals(timestamp, resultSet.getTimestamp("col", null));
+    assertEquals(Timestamp.valueOf(value), timestamp);
+    assertEquals(calendarTime, calendar.getTimeInMillis());
   }
 
   @ParameterizedTest
@@ -76,12 +119,12 @@ public class ResultSetTimestampTest {
     assertNull(resultSet.getTimestamp("col", null));
   }
 
-  private ResultSet resultSet(String format, Timestamp timestamp) throws SQLException {
+  private ResultSet resultSet(String format, Object timestamp) throws SQLException {
     ResultSet resultSet =
         format.equals("arrow")
             ? mock(KyuubiArrowBasedResultSet.class, CALLS_REAL_METHODS)
             : mock(KyuubiBaseResultSet.class, CALLS_REAL_METHODS);
-    doReturn(timestamp).when(resultSet).getTimestamp(1);
+    doReturn(timestamp).when(resultSet).getObject(1);
     doReturn(1).when(resultSet).findColumn("col");
     return resultSet;
   }

@@ -454,13 +454,10 @@ public abstract class KyuubiArrowBasedResultSet implements SQLResultSet {
 
   private Timestamp parseTimestamp(Timestamp timestamp, Calendar cal) {
     if (cal == null) {
-      cal = Calendar.getInstance();
+      return timestamp;
     }
-    long v = timestamp.getTime();
-    cal.setTimeInMillis(v);
-    Timestamp result = new Timestamp(cal.getTime().getTime());
-    result.setNanos(timestamp.getNanos());
-    return result;
+    return Timestamp.from(
+        timestamp.toLocalDateTime().atZone(cal.getTimeZone().toZoneId()).toInstant());
   }
 
   @Override
