@@ -368,6 +368,10 @@ public abstract class KyuubiBaseResultSet implements SQLResultSet {
   }
 
   private Object getColumnValue(int columnIndex) throws SQLException {
+    return getColumnValue(columnIndex, true);
+  }
+
+  private Object getColumnValue(int columnIndex, boolean convertTimestamp) throws SQLException {
     if (row == null) {
       throw new KyuubiSQLException("No row found");
     }
@@ -382,7 +386,10 @@ public abstract class KyuubiBaseResultSet implements SQLResultSet {
     final Object value = row[columnIndex - 1];
 
     try {
-      final Object evaluated = evaluate(columnType, value);
+      final Object evaluated =
+          columnType == TTypeId.TIMESTAMP_TYPE && !convertTimestamp
+              ? value
+              : evaluate(columnType, value);
       wasNull = evaluated == null;
       return evaluated;
     } catch (Exception e) {
@@ -511,12 +518,12 @@ public abstract class KyuubiBaseResultSet implements SQLResultSet {
 
   @Override
   public Timestamp getTimestamp(int columnIndex, Calendar cal) throws SQLException {
-    Timestamp value = getTimestamp(columnIndex);
-    if (value == null) {
-      return null;
+    if (cal == null) {
+      return getTimestamp(columnIndex);
     }
     try {
-      return parseTimestamp(value, cal);
+      Object value = getColumnValue(columnIndex, false);
+      return value == null ? null : TimestampUtils.getTimestamp(value, cal);
     } catch (IllegalArgumentException e) {
       throw new KyuubiSQLException(
           "Cannot convert column " + columnIndex + " to timestamp: " + e, e);
@@ -526,14 +533,6 @@ public abstract class KyuubiBaseResultSet implements SQLResultSet {
   @Override
   public Timestamp getTimestamp(String columnLabel, Calendar cal) throws SQLException {
     return this.getTimestamp(findColumn(columnLabel), cal);
-  }
-
-  private Timestamp parseTimestamp(Timestamp timestamp, Calendar cal) {
-    if (cal == null) {
-      return timestamp;
-    }
-    return Timestamp.from(
-        timestamp.toLocalDateTime().atZone(cal.getTimeZone().toZoneId()).toInstant());
   }
 
   @Override

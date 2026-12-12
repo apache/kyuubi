@@ -28,6 +28,7 @@ import java.util.List;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.types.pojo.Schema;
+import org.apache.arrow.vector.util.DateUtility;
 import org.apache.kyuubi.jdbc.hive.adapter.SQLResultSet;
 import org.apache.kyuubi.jdbc.hive.arrow.ArrowColumnarBatchRow;
 import org.apache.kyuubi.jdbc.hive.arrow.ArrowUtils;
@@ -324,6 +325,10 @@ public abstract class KyuubiArrowBasedResultSet implements SQLResultSet {
   }
 
   private Object getColumnValue(int columnIndex) throws SQLException {
+    return getColumnValue(columnIndex, true);
+  }
+
+  private Object getColumnValue(int columnIndex, boolean convertTimestamp) throws SQLException {
     if (row == null) {
       throw new KyuubiSQLException("No row found.");
     }
@@ -341,6 +346,12 @@ public abstract class KyuubiArrowBasedResultSet implements SQLResultSet {
         return null;
       } else {
         JdbcColumnAttributes attributes = columnAttributes.get(columnIndex - 1);
+        if (columnType == TTypeId.TIMESTAMP_TYPE && !convertTimestamp) {
+          return timestampAsString
+              ? row.getString(columnIndex - 1)
+              : DateUtility.getLocalDateTimeFromEpochMicro(
+                  row.getLong(columnIndex - 1), attributes == null ? null : attributes.timeZone);
+        }
         return row.get(
             columnIndex - 1,
             columnType,
@@ -435,12 +446,12 @@ public abstract class KyuubiArrowBasedResultSet implements SQLResultSet {
 
   @Override
   public Timestamp getTimestamp(int columnIndex, Calendar cal) throws SQLException {
-    Timestamp value = getTimestamp(columnIndex);
-    if (value == null) {
-      return null;
+    if (cal == null) {
+      return getTimestamp(columnIndex);
     }
     try {
-      return parseTimestamp(value, cal);
+      Object value = getColumnValue(columnIndex, false);
+      return value == null ? null : TimestampUtils.getTimestamp(value, cal);
     } catch (IllegalArgumentException e) {
       throw new KyuubiSQLException(
           "Cannot convert column " + columnIndex + " to timestamp: " + e, e);
@@ -450,14 +461,6 @@ public abstract class KyuubiArrowBasedResultSet implements SQLResultSet {
   @Override
   public Timestamp getTimestamp(String columnLabel, Calendar cal) throws SQLException {
     return this.getTimestamp(findColumn(columnLabel), cal);
-  }
-
-  private Timestamp parseTimestamp(Timestamp timestamp, Calendar cal) {
-    if (cal == null) {
-      return timestamp;
-    }
-    return Timestamp.from(
-        timestamp.toLocalDateTime().atZone(cal.getTimeZone().toZoneId()).toInstant());
   }
 
   @Override
