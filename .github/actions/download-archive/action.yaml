@@ -61,15 +61,6 @@ runs:
         # failed or partial download never populates the cached archive path.
         curl -fSL --retry 3 --retry-delay 5 --connect-timeout 30 -o "$ARCHIVE_PATH.tmp" "$URL"
         mv "$ARCHIVE_PATH.tmp" "$ARCHIVE_PATH"
-    # Only pushes to master and release branches save, so PR refs do not each hold their
-    # own copy of the same archives and evict the base branches' copies from the quota.
-    # Release branches need their own copies because they pin different engine versions.
-    - name: Save archive cache
-      if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/branch-')) && steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
-      with:
-        path: ${{ steps.archive.outputs.path }}
-        key: ${{ inputs.url }}
     - name: Extract archive
       if: inputs.untar-dir != ''
       shell: bash
@@ -80,3 +71,13 @@ runs:
         mkdir -p "$UNTAR_DIR"
         echo "Extracting $ARCHIVE_PATH into $UNTAR_DIR"
         tar -xf "$ARCHIVE_PATH" -C "$UNTAR_DIR"
+    # Only pushes to master and release branches save, so PR refs do not each hold their
+    # own copy of the same archives and evict the base branches' copies from the quota.
+    # Release branches need their own copies because they pin different engine versions.
+    # It runs after extraction, so an archive that fails to extract is never cached.
+    - name: Save archive cache
+      if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/branch-')) && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.archive.outputs.path }}
+        key: ${{ inputs.url }}
