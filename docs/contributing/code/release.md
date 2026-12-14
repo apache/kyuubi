@@ -32,9 +32,14 @@ Each release is executed by a Release Manager, who is selected among the Kyuubi 
 the process that the Release Manager follows to perform a release. Any changes to this process should be discussed
 and adopted on the [dev mailing list](mailto:dev@kyuubi.apache.org).
 
+Kyuubi releases are managed through [Apache Trusted Releases (ATR)](https://releases.apache.org/).
+ATR holds the release candidate during the vote, commits the approved artifacts to the Apache distribution
+repository, and sends the vote and announcement emails. The ATR documentation is the reference for the platform
+itself; this guide describes how Kyuubi uses it.
+
 Please remember that publishing software has legal consequences. This guide complements the foundation-wide
-[Product Release Policy](https://www.apache.org/dev/release.html) and
-[Release Distribution Policy](https://www.apache.org/dev/release-distribution).
+[Product Release Policy](https://www.apache.org/legal/release-policy.html) and
+[Release Distribution Policy](https://www.apache.org/legal/release-policy.html#release-distribution).
 
 ### Overview
 
@@ -44,11 +49,11 @@ The release process consists of several steps:
 2. Prepare for the release
 3. Cut branch off for __feature__ release
 4. Build a release candidate
-5. Vote on the release candidate
-6. If necessary, fix any issues and go back to step 3.
-7. Finalize the release
-8. Promote the release
-9. Remove the dist repo directories for deprecated release candidates
+5. Compose the release candidate in ATR
+6. Vote on the release candidate
+7. If necessary, fix any issues and go back to step 4.
+8. Finish the release in ATR
+9. Promote the release
 10. Publish docker image
 
 ## Decide to release
@@ -73,19 +78,17 @@ this way, please reach out to the community on the [dev mailing list](mailto:dev
 ## Prepare for the release
 
 Before your first release, you should perform one-time configuration steps. This will set up your security keys for
-signing the release and access to various release repositories.
+signing the release, your ATR access, and access to the Nexus staging repository.
 
 ### One-time setup instructions
 
-#### ASF authentication
+#### ASF authentication and ATR
 
-The environments `ASF_USERNAME` and `ASF_PASSWORD` have been used in several places and several times in the release
-process, you can either one-time set up them in `~/.bashrc` or `~/.zshrc`, or export them in terminal every time.
+ATR uses the ASF's multi-factor authentication. Register at [mfa.apache.org](https://mfa.apache.org/) before your
+first release, then sign in at [releases.apache.org](https://releases.apache.org/).
 
-```shell
-export ASF_USERNAME=<your apache username>
-export ASF_PASSWORD=<your apache password>
-```
+Any PMC member can act as a Release Manager in ATR. A PMC member can also designate a committer who is not on the
+PMC as a Release Manager from the committee page.
 
 #### Java Home
 
@@ -94,14 +97,22 @@ Note that, the Java 17 or 21 is required since 1.11.0, for earlier versions, it 
 
 #### Subversion
 
-Besides on `git`, `svn` is also required for Apache release, please refer to
+Subversion is no longer used to stage candidates. It is only needed if the committee maintains its `KEYS` file in
+SVN rather than in ATR. Kyuubi currently maintains `KEYS` in SVN, so the Release Manager still needs `svn` to add a
+new signing key. Please refer to
 https://www.apache.org/dev/version-control.html#https-svn for details.
 
 #### GPG Key
 
 You need to have a GPG key to sign the release artifacts. Please be aware of the ASF-wide
-[release signing guidelines](https://www.apache.org/dev/release-signing.html). If you don’t have a GPG key associated
-with your Apache account, please create one according to the guidelines.
+[release signing guidelines](https://infra.apache.org/release-signing.html), which ATR enforces. In particular:
+
+- New keys must be RSA of at least 4096 bits, or an elliptic curve key such as Ed25519 or ECDSA on P-256 or stronger.
+- Pre-existing keys must be RSA of at least 2048 bits. DSA keys and RSA keys shorter than 2048 bits cannot sign releases.
+- The key, or the subkey that signs, must be able to sign, must not have expired, and must not be revoked.
+- The key must carry an email address that ATR can link to your ASF account, ideally your `@apache.org` address.
+
+If you don’t have a GPG key associated with your Apache account, please create one according to the guidelines.
 
 Determine your Apache GPG Key and Key ID, as follows:
 
@@ -118,8 +129,6 @@ uid           [ultimate] Cheng Pan <chengpan@apache.org>
 sub   rsa4096 2021-08-30 [E]
 ```
 
-> Note: To follow the [Apache's release specification](https://infra.apache.org/release-signing.html#note), all new RSA keys generated should be at least 4096 bits. Do not generate new DSA keys.
-
 Here, the key ID is the 8-digit hex string in the pub line: `29BCC75D`.
 
 To export the PGP public key, using:
@@ -134,8 +143,8 @@ If you have more than one gpg key, you can specify the default key as the follow
 echo 'default-key <key-fpr>' > ~/.gnupg/gpg.conf
 ```
 
-The last step is to update the KEYS file with your code signing key
-https://www.apache.org/dev/openpgp.html#export-public-key
+The last step is to make the key available to ATR. With the default ATR `KEYS` mode, ATR imports the committee's
+`KEYS` file from SVN, so update the `KEYS` file with your code signing key:
 
 ```shell
 svn checkout --depth=files "https://dist.apache.org/repos/dist/release/kyuubi" work/svn-kyuubi
@@ -145,6 +154,8 @@ svn checkout --depth=files "https://dist.apache.org/repos/dist/release/kyuubi" w
 svn commit --username "${ASF_USERNAME}" --password "${ASF_PASSWORD}" --message "Update KEYS" work/svn-kyuubi
 ```
 
+If the committee has switched ATR to manage the `KEYS` file, add the public key on the ATR keys page instead.
+
 In order to make yourself have the right permission to stage java artifacts in Apache Nexus staging repository, please submit your GPG public key to ubuntu server via
 
 ```shell
@@ -152,9 +163,27 @@ gpg --keyserver hkp://keyserver.ubuntu.com --send-keys ${PUBLIC_KEY} # send publ
 gpg --keyserver hkp://keyserver.ubuntu.com --recv-keys ${PUBLIC_KEY} # verify
 ```
 
+#### Nexus credentials
+
+`ASF_USERNAME` and `ASF_PASSWORD` are still used by `build/release/asf-settings.xml` to deploy to the Apache Nexus
+staging repository. You can either set them in `~/.bashrc` or `~/.zshrc`, or export them in the terminal every time.
+
+```shell
+export ASF_USERNAME=<your apache username>
+export ASF_PASSWORD=<your apache password>
+```
+
+#### ATR upload credentials
+
+Uploading through the ATR web interface needs no extra credentials. If you prefer to script the upload, create one
+of the following:
+
+- a [personal access token](https://releases.apache.org/tokens) for the `atr` command-line client or the JSON API.
+- an [SSH public key](https://releases.apache.org/keys) for `rsync`.
+
 ## Cut branch if for feature release
 
-Kyuubi use version pattern `{MAJOR_VERSION}.{MINOR_VERSION}.{PATCH_VERSION}[-{OPTIONAL_SUFFIX}]`, e.g. `1.7.0`.
+Kyuubi uses the version pattern `{MAJOR_VERSION}.{MINOR_VERSION}.{PATCH_VERSION}[-{OPTIONAL_SUFFIX}]`, e.g. `1.12.0`.
 __Feature Release__ means `MAJOR_VERSION` or `MINOR_VERSION` changed, and __Patch Release__ means `PATCH_VERSION` changed.
 
 The main step towards preparing a feature release is to create a release branch. This is done via standard Git branching
@@ -162,7 +191,7 @@ mechanism and should be announced to the community once the branch is created.
 
 > Note: If you are releasing a patch version, you can ignore this step.
 
-The release branch pattern is `branch-{MAJOR_VERSION}.{MINOR_VERSION}`, e.g. `branch-1.7`.
+The release branch pattern is `branch-{MAJOR_VERSION}.{MINOR_VERSION}`, e.g. `branch-1.12`.
 
 After cutting release branch, don't forget bump version in `master` branch.
 
@@ -173,9 +202,9 @@ After cutting release branch, don't forget bump version in `master` branch.
 - Set environment variables.
 
 ```shell
-export RELEASE_VERSION=<release version, e.g. 1.7.0>
+export RELEASE_VERSION=<release version, e.g. 1.12.1>
 export RELEASE_RC_NO=<RC number, e.g. 0>
-export NEXT_VERSION=<e.g. 1.7.1>
+export NEXT_VERSION=<e.g. 1.12.2>
 ```
 
 - Bump version, and create a git tag for the release candidate.
@@ -183,7 +212,7 @@ export NEXT_VERSION=<e.g. 1.7.1>
 Considering that other committers may merge PRs during your release period, you should accomplish the version change
 first, and then come back to the release candidate tag to continue the rest release process.
 
-The tag pattern is `v${RELEASE_VERSION}-rc${RELEASE_RC_NO}`, e.g. `v1.7.0-rc0`
+The tag pattern is `v${RELEASE_VERSION}-rc${RELEASE_RC_NO}`, e.g. `v1.12.1-rc0`
 
 > NOTE: After all the voting passed, be sure to create a final tag with the pattern: `v${RELEASE_VERSION}`
 
@@ -207,66 +236,107 @@ git push apache
 # Push tag to apache remote repo
 git push apache v${RELEASE_VERSION}-rc${RELEASE_RC_NO}
 
-# Go back to release candidate tag 
+# Go back to release candidate tag
 git checkout v${RELEASE_VERSION}-rc${RELEASE_RC_NO}
 ```
 
-- Package source and binary artifacts, and upload them to the Apache staging SVN repo. Publish jars to the Apache
-  staging Maven repo.
+- Package the source and binary artifacts, and publish the jars to the Apache Nexus staging repository.
 
 ```shell
 build/release/release.sh publish
 ```
 
-To make your release available in the staging repository, you must close the staging repo in the [Apache Nexus](https://repository.apache.org/#stagingRepositories). Until you close, you can re-run deploying to staging multiple times. But once closed, it will create a new staging repo. So ensure you close this, so that the next RC (if need be) is on a new repo. Once everything is good, close the staging repository on Apache Nexus.
+This command writes the release artifacts to `work/release/` and no longer uploads anything to the Apache
+distribution repository. ATR publishes the approved files later. If you need to rebuild the tarballs without
+deploying to Nexus again, run `build/release/release.sh package`.
 
-- Generate a pre-release note from GitHub for the subsequent voting.
+To make your release available in the staging repository, you must close the staging repo in the
+[Apache Nexus](https://repository.apache.org/#stagingRepositories). Until you close, you can re-run deploying to staging
+multiple times. But once closed, it will create a new staging repo. So ensure you close this, so that the next RC (if
+need be) is on a new repo. Once everything is good, close the staging repository on Apache Nexus.
 
-Goto the [release page](https://github.com/apache/kyuubi/releases) and click the "Draft a new release" button, then it would jump to a new page to prepare the release.
+- Optionally, generate a pre-release note from GitHub for the release notes.
 
-Filling in all the necessary information required by the form. And in the bottom of the form, choose the "This is a pre-release" checkbox. Finally, click the "Publish release" button to finish the step.
+Goto the [release page](https://github.com/apache/kyuubi/releases) and click the "Draft a new release" button, then it
+would jump to a new page to prepare the release.
 
-> Note: the pre-release note is used for voting purposes. It would be marked with a **Pre-release** tag. After all the voting works(dev and general) are finished, do not forget to inverse the "This is a pre-release" checkbox. The pre-release version comes from vx.y.z-rcN tags, and the final version should come from vx.y.z tags.
+Filling in all the necessary information required by the form. And in the bottom of the form, choose the "This is a
+pre-release" checkbox. Finally, click the "Publish release" button to finish the step.
+
+> Note: the pre-release note is optional and is not the vote target. The ATR candidate page is what voters review.
+> After all the voting works are finished, do not forget to inverse the "This is a pre-release" checkbox. The
+> pre-release version comes from vx.y.z-rcN tags, and the final version should come from vx.y.z tags.
+
+## Compose the release candidate in ATR
+
+Sign in to [ATR](https://releases.apache.org/), open the `kyuubi` project, and start a new release.
+
+- Version: `${RELEASE_VERSION}`, e.g. `1.12.1`
+- Tag: `v${RELEASE_VERSION}-rc${RELEASE_RC_NO}`, e.g. `v1.12.1-rc0`
+- Source commit: `git rev-list -n 1 v${RELEASE_VERSION}-rc${RELEASE_RC_NO}`
+- Publish location: confirm the form shows `dist/release/kyuubi/kyuubi-${RELEASE_VERSION}`
+
+Upload the six files from `work/release/`:
+
+```text
+apache-kyuubi-${RELEASE_VERSION}-source.tgz
+apache-kyuubi-${RELEASE_VERSION}-source.tgz.asc
+apache-kyuubi-${RELEASE_VERSION}-source.tgz.sha512
+apache-kyuubi-${RELEASE_VERSION}-bin.tgz
+apache-kyuubi-${RELEASE_VERSION}-bin.tgz.asc
+apache-kyuubi-${RELEASE_VERSION}-bin.tgz.sha512
+```
+
+The ATR upload page offers a browser upload, `rsync`, an SVN import from a committee's `dist/dev` area, the `atr`
+command-line client, and a Maven plugin. Kyuubi no longer stages candidates in `dist/dev`; use the browser or the
+upload method shown on the ATR page.
+
+ATR runs archive, signature, checksum, license and source-comparison checks. Resolve any blocker before starting the
+vote. Every upload creates a new revision, so you can replace files and re-run the checks without losing history.
+
+Once the Nexus staging repository is closed, record it in the ATR compose phase with "Record from a staging
+repository", for example `https://repository.apache.org/content/repositories/orgapachekyuubi-<N>/`. This tells ATR
+which Maven Central packages belong to the release. Recording it is optional if the project does not expect Maven
+distributions, but it is recommended for Kyuubi.
 
 ## Vote on the release candidate
 
-The release voting takes place on the Apache Kyuubi developers list.
+Start the vote in ATR. ATR sends the vote email to `dev@kyuubi.apache.org` with the candidate page, the `KEYS` file,
+the tag and commit, and any recorded staging repositories.
 
 - If possible, attach a draft of the release notes with the email.
-- Recommend represent voting closing time in UTC format.
+- Recommend representing the voting closing time in UTC format.
 - Make sure the email is in text format and the links are correct.
 
-> Note: you can generate the voting mail content for dev ML automatically via invoke the `build/release/script/dev_kyuubi_vote.sh` script.
+The candidate stays in ATR for the whole vote, so every voter reviews the same revision. Votes are cast by replying
+to the thread; ATR tallies the replies, but the Release Manager must check the tally against the thread before
+resolving the vote.
 
-Once the vote is done, you should also send out a summary email with the totals, with a subject that looks
-something like __[VOTE][RESULT] Release Apache Kyuubi ...__
+Release votes should remain open for at least 72 hours. Once the vote is done, resolve it in ATR. A passing vote moves
+the candidate to the finish phase; a failed or canceled vote returns it to compose so that a new revision can be built.
 
-## Finalize the Release
+## Finish the release
 
-__Be Careful!__
+After the vote passes, publish the release from ATR, or select "Automatically publish to SVN distribution area when
+this vote resolves" when starting the vote. ATR commits the approved files to
+`dist/release/kyuubi/kyuubi-${RELEASE_VERSION}/` and records the publication. Do not move or rename the published
+files afterwards: ATR does not follow moved files, and the release catalog will be wrong.
 
-__THIS STEP IS IRREVERSIBLE so make sure you selected the correct staging repository.__
-__Once you move the artifacts into the release folder, they cannot be removed.__
+Verify that the resources are present in https://downloads.apache.org/kyuubi/. It may take a while for them to be
+visible. This will be mirrored throughout the Apache network.
 
-After the vote passes, to upload the binaries to Apache mirrors, you move the binaries from dev directory (this should
-be where they are voted) to release directory. This "moving" is the only way you can add stuff to the actual release
-directory. (Note: only PMC members can move to release directory)
-
-Move the subdirectory in "dev" to the corresponding directory in "release". If you've added your signing key to the
-KEYS file, also update the release copy.
-
-```shell
-build/release/release.sh finalize
-```
-
-Verify that the resources are present in https://www.apache.org/dist/kyuubi/. It may take a while for them to be visible.
-This will be mirrored throughout the Apache network.
-
-For Maven Central Repository, you can Release from the [Apache Nexus Repository Manager](https://repository.apache.org/).
+For Maven Central Repository, release from the [Apache Nexus Repository Manager](https://repository.apache.org/).
 Log in, open "Staging Repositories", find the one voted on, select and click "Release" and confirm. If successful, it
 should show up under https://repository.apache.org/content/repositories/releases/org/apache/kyuubi/ and the same under
 https://repository.apache.org/content/groups/maven-staging-group/org/apache/kyuubi/ (look for the correct release version).
 After some time this will be synced to [Maven Central](https://search.maven.org/) automatically.
+
+Finally, announce the release from ATR. ATR waits until the artifacts are reachable on the download servers, and
+until every expected third-party distribution has been found or ignored, before sending the announcement. You can
+write the announcement in advance with "Announce when ready".
+
+Archive the previous release in the same cycle, either with ATR's auto-archive setting or from the release page. For
+example, releasing `1.12.1` archives `1.12.0`; it must not archive `1.13.0`, which is a different cycle.
 
 ## Promote the release
 
@@ -283,42 +353,13 @@ for the release note. Note that the generated lists are only for draft and you s
 
 ### Create an Announcement
 
-Once everything is working, create an announcement on the website and then send an e-mail to the mailing list.
-You can generate the announcement via `build/release/script/announce.sh` automatically.
-The mailing list includes: `announce@apache.org`, `dev@kyuubi.apache.org`, `user@spark.apache.org`.
+ATR sends the canonical announcement to `announce@apache.org` and `dev@kyuubi.apache.org`. Use
+`build/release/script/announce.sh` to generate the text for the Kyuubi website and for lists that ATR does not send
+to, such as `user@spark.apache.org`.
 
-Note that, you must use the apache.org email to send announce to `announce@apache.org`.
+If you send a copy to `user@spark.apache.org` yourself, use your `@apache.org` address.
 
 Enjoy an adult beverage of your choice, and congratulations on making a Kyuubi release.
-
-## Remove the dist repo directories for deprecated release candidates
-
-Remove the deprecated dist repo directories at last.
-
-```shell
-cd work/svn-dev
-svn delete https://dist.apache.org/repos/dist/dev/kyuubi/${RELEASE_TAG} \
-  --username "${ASF_USERNAME}" \
-  --password "${ASF_PASSWORD}" \
-  --message "Remove deprecated Apache Kyuubi ${RELEASE_TAG}" 
-```
-
-## Archive older releases
-
-Remove older releases from [downloads.apache.org](https://downloads.apache.org/). All releases are automatically archived
-and they are still accessible from [archive.apache.org](https://archive.apache.org/dist/).
-
-According to [the ASF release policy](https://www.apache.org/legal/release-policy.html#when-to-archive),
-downloads.apache.org should contain the latest release in each branch that is currently under development.
-
-```shell
-cd work/svn-dev
-export OLD_RELEASE=<release path, e.g. kyuubi-1.10.2>
-svn delete https://dist.apache.org/repos/dist/release/kyuubi/${OLD_RELEASE} \
-  --username "${ASF_USERNAME}" \
-  --password "${ASF_PASSWORD}" \
-  --message "Archive old ${OLD_RELEASE}"
-```
 
 ## Keep other artifacts up-to-date
 
@@ -326,3 +367,6 @@ svn delete https://dist.apache.org/repos/dist/release/kyuubi/${OLD_RELEASE} \
 - Helm Charts: https://github.com/apache/kyuubi/blob/master/charts/kyuubi/Chart.yaml
 - Playground: https://github.com/apache/kyuubi/blob/master/docker/playground/.env
 
+If you list Docker Hub in the ATR project's expected distributions, publish the image before announcing the release;
+otherwise ATR holds the announcement until the image exists. If you prefer to publish the image after the
+announcement, leave Docker Hub out of the expected distributions for this release and record it afterwards.
