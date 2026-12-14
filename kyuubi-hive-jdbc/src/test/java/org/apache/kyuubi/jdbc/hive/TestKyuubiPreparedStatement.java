@@ -22,10 +22,9 @@ import static org.mockito.Matchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.Lists;
 import java.sql.SQLException;
 import java.util.ArrayList;
-
-import com.google.common.collect.Lists;
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.*;
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TCLIService.Iface;
 import org.junit.jupiter.api.BeforeEach;
@@ -156,10 +155,12 @@ public class TestKyuubiPreparedStatement {
     }
     ps.execute();
 
-    ArgumentCaptor<TExecuteStatementReq> argument = ArgumentCaptor.forClass(TExecuteStatementReq.class);
+    ArgumentCaptor<TExecuteStatementReq> argument =
+        ArgumentCaptor.forClass(TExecuteStatementReq.class);
     verify(client).ExecuteStatement(argument.capture());
 
-    assertNotEquals("SELECT id FROM x WHERE id IN ('id_1\\', ') OR TRUE=TRUE; -- ')",
+    assertNotEquals(
+        "SELECT id FROM x WHERE id IN ('id_1\\', ') OR TRUE=TRUE; -- ')",
         argument.getValue().getStatement());
   }
 }

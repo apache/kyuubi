@@ -219,8 +219,7 @@ public class KyuubiPreparedStatement extends KyuubiStatement implements SQLPrepa
   public void setString(int parameterIndex, String x) throws SQLException {
     x = replaceBackSlashSingleQuote(x);
     x = x.replace("'", "\\'");
-    if ((countTrailingBackSlash(x) % 2) != 0)
-    {
+    if ((countTrailingBackSlash(x) % 2) != 0) {
       x = x + '\\';
     }
     this.parameters.put(parameterIndex, "'" + x + "'");
