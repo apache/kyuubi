@@ -31,6 +31,7 @@ import org.apache.kyuubi.jdbc.hive.{KyuubiArrowQueryResultSet, KyuubiConnection,
 import org.apache.kyuubi.metrics.{MetricsConstants, MetricsSystem}
 import org.apache.kyuubi.session.{KyuubiSessionImpl, SessionHandle}
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.{TExecuteStatementReq, TGetInfoReq, TGetInfoType, TStatusCode}
+import org.apache.kyuubi.shaded.thrift.transport.{TSaslClientTransport, TSocket}
 import org.apache.kyuubi.util.SemanticVersion
 import org.apache.kyuubi.zookeeper.ZookeeperConf
 
@@ -523,6 +524,58 @@ class KyuubiOperationPerUserSuite
         assert(operationMetrics.get("fetchResultsCount") == Some("1"))
         assert(operationMetrics.get("fetchLogCount") == Some("0"))
       }
+    }
+  }
+
+  test("KYUUBI #7905 - do not forward close.on.disconnect to engine or orphan engine sessions") {
+    val sessionManager = server.backendService.sessionManager
+    val sessionName = "kyuubi-7905-" + UUID.randomUUID().toString
+    val sessionsBefore = sessionManager.allSessions().toSet
+    withJdbcStatement() { keepAliveStmt =>
+      assert(keepAliveStmt.executeQuery("SELECT 1").next())
+      val keepAliveSession = (sessionManager.allSessions().toSet -- sessionsBefore)
+        .collectFirst { case s: KyuubiSessionImpl => s }.get
+
+      withSessionConf(Map.empty)(Map(
+        KyuubiConf.SESSION_NAME.key -> sessionName,
+        KyuubiConf.SESSION_CLOSE_ON_DISCONNECT.key -> "false",
+        KyuubiConf.SESSION_ENGINE_LAUNCH_ASYNC.key -> "false"))(Map.empty) {
+        withJdbcStatement() { statement =>
+          val rs = statement.executeQuery(s"SET ${KyuubiConf.SESSION_CLOSE_ON_DISCONNECT.key}")
+          assert(rs.next())
+          assert(rs.getString(2) === "<undefined>")
+          rs.close()
+
+          val session = sessionManager.allSessions().collectFirst {
+            case s: KyuubiSessionImpl if s.name.contains(sessionName) => s
+          }.get
+          assert(!session.closeOnDisconnect)
+          val (engineHost, enginePort) = session.client.hostPort
+          assert(keepAliveSession.client.hostPort === session.client.hostPort)
+          val remoteHandle = session.client.remoteSessionHandle
+
+          // Half-close the underlying TCP socket so TSocket.isOpen stays true and
+          // ExecuteStatement hits TTransportException -> closeClient() without TCloseSessionReq
+          val transport = session.client.getInputProtocol.getTransport match {
+            case sasl: TSaslClientTransport => sasl.getUnderlyingTransport
+            case other => other
+          }
+          val sock = transport.asInstanceOf[TSocket].getSocket
+          sock.shutdownInput()
+          sock.shutdownOutput()
+          intercept[SQLException](statement.executeQuery("SELECT 1"))
+
+          TClientTestUtils.withThriftClient(s"$engineHost:$enginePort") { engineClient =>
+            eventually(timeout(10.seconds), interval(100.milliseconds)) {
+              val resp = engineClient.GetInfo(
+                new TGetInfoReq(remoteHandle, TGetInfoType.CLI_DBMS_NAME))
+              assert(resp.getStatus.getStatusCode === TStatusCode.ERROR_STATUS)
+              assert(resp.getStatus.getErrorMessage.contains("Invalid SessionHandle"))
+            }
+          }
+        }
+      }
+      assert(keepAliveStmt.executeQuery("SELECT 1").next())
     }
   }
 }

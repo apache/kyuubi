@@ -24,7 +24,7 @@ import org.apache.hadoop.conf.Configuration
 import org.apache.kyuubi.{KyuubiException, KyuubiSQLException}
 import org.apache.kyuubi.cli.Handle
 import org.apache.kyuubi.config.KyuubiConf
-import org.apache.kyuubi.config.KyuubiConf.KYUUBI_SERVER_THRIFT_RESULTSET_DEFAULT_FETCH_SIZE
+import org.apache.kyuubi.config.KyuubiConf.{KYUUBI_SERVER_THRIFT_RESULTSET_DEFAULT_FETCH_SIZE, SESSION_CLOSE_ON_DISCONNECT}
 import org.apache.kyuubi.config.KyuubiReservedKeys._
 import org.apache.kyuubi.ha.client.{KyuubiServiceDiscovery, ServiceDiscovery}
 import org.apache.kyuubi.metrics.MetricsConstants._
@@ -69,19 +69,31 @@ final class KyuubiTBinaryFrontendService(
           serverContext: ServerContext,
           input: TProtocol,
           output: TProtocol): Unit = {
-        val handle = serverContext.getSessionHandle
-        if (handle != null) {
-          be.sessionManager
-            .getSessionOption(handle)
-            .map(_.asInstanceOf[KyuubiSessionImpl])
-            .flatMap(_.getSessionEvent).foreach { sessionEvent =>
-              sessionEvent.exception = Some(new KyuubiException(
-                s"Session between client and Kyuubi server disconnected without closing properly."))
-            }
-        }
-        super.deleteContext(serverContext, input, output)
-        MetricsSystem.tracing { ms =>
-          ms.decCount(THRIFT_BINARY_CONN_OPEN)
+        try {
+          val handle = serverContext.getSessionHandle
+          if (handle != null) {
+            be.sessionManager
+              .getSessionOption(handle)
+              .collect { case session: KyuubiSessionImpl => session }
+              .foreach { session =>
+                if (session.closeOnDisconnect) {
+                  session.getSessionEvent.foreach { sessionEvent =>
+                    sessionEvent.exception = Some(new KyuubiException(
+                      "Session between client and Kyuubi server disconnected " +
+                        "without closing properly."))
+                  }
+                  super.deleteContext(serverContext, input, output)
+                } else {
+                  warn(s"Session [$handle] disconnected without closing properly, not actually " +
+                    s"closed because configuration ${SESSION_CLOSE_ON_DISCONNECT.key} is set to " +
+                    "false")
+                }
+              }
+          }
+        } finally {
+          MetricsSystem.tracing { ms =>
+            ms.decCount(THRIFT_BINARY_CONN_OPEN)
+          }
         }
       }
     }))
