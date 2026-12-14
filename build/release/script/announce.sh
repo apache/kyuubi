@@ -20,6 +20,10 @@
 set -o pipefail
 set -e
 
+# ATR sends the canonical release announcement to the project's announce
+# recipients. Use this text for the Kyuubi website and for lists that ATR does
+# not send to, such as user@spark.apache.org.
+
 RELEASE_DIR="$(cd "$(dirname "$0")"/..; pwd)"
 
 ######### Please modify the variables ##########
@@ -74,5 +78,5 @@ Thanks,
 On behalf of Apache Kyuubi community
 EOF
 
-echo "please Use announce@apache.org, dev@kyuubi.apache.org, user@spark.apache.org
-see announce content in $ANNOUNCE"
+echo "ATR sends the canonical announcement to announce@apache.org and dev@kyuubi.apache.org."
+echo "Use the text in $ANNOUNCE for the Kyuubi website and for user@spark.apache.org."
