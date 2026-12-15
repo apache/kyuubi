@@ -83,16 +83,13 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
       val creationLock = creationLocks.computeIfAbsent(sessionKey, _ => new Object)
       creationLock.synchronized {
         // another request of the same session may have opened it while this one was waiting
+        // The lock is kept when the open fails: a request that waits on it and one that comes
+        // after the failure would otherwise lock different objects and open the session twice.
+        // It is dropped when the session is closed.
         liveSession(sessionKey).getOrElse {
-          try {
-            val session = openWithinLimits(sessionKey)
-            handleToSession.put(sessionKey, session)
-            session
-          } catch {
-            case e: Throwable =>
-              creationLocks.remove(sessionKey)
-              throw e
-          }
+          val session = openWithinLimits(sessionKey)
+          handleToSession.put(sessionKey, session)
+          session
         }
       }
     }

@@ -107,6 +107,28 @@ class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
     assert(manager.openCount.get() == 2)
   }
 
+  test("requests that wait for a failed open and that come after it open one session") {
+    val manager = new SlowOpeningSessionManager(openMillis = 300, failFirstOpen = true)
+    val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
+
+    def requestAfter(delayMillis: Long): () => Option[KyuubiGrpcSession] = () => {
+      Thread.sleep(delayMillis)
+      try {
+        Some(manager.getOrCreateSession(sessionKey, None))
+      } catch {
+        case _: IllegalStateException => None
+      }
+    }
+
+    // the first one fails, the second waits for it, the third comes while the second opens
+    val sessions =
+      runConcurrently(Seq(requestAfter(0), requestAfter(50), requestAfter(400))).flatten
+
+    assert(sessions.size == 2)
+    assert(sessions.distinct.size == 1)
+    assert(manager.openCount.get() == 2)
+  }
+
   test("a session whose engine is gone is replaced by a new one") {
     val manager = new SlowOpeningSessionManager(openMillis = 10)
     val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
