@@ -91,7 +91,10 @@ used by going around the server. A session can not set it. The credentials the c
 passed on to the engine.
 
 A token is generated for every launch of an engine and kept in a ZooKeeper node next to the
-engine space, `<namespace>_token/<user>/<subdomain>` instead of `<namespace>/<user>/<subdomain>`.
+engine space, `<namespace>_token/<user>/<subdomain>` instead of `<namespace>/<user>/<subdomain>`. The
+subdomain of a Spark Connect engine is `grpc` unless the session sets one, so it is not the engine of the SQL
+sessions of the same user, which the Thrift and REST frontends of the same server start. For the
+`CONNECTION` level the last part is the id of the session.
 The Kyuubi servers of a high availability setup read it there when they did not launch the engine. The node
 is readable and writable only by the ZooKeeper identity the servers authenticated with, while the nodes of the
 discovery are readable by anyone. Hence:
@@ -104,13 +107,16 @@ discovery are readable by anyone. Hence:
 - With `kyuubi.ha.zookeeper.auth.type=NONE`, the default, the servers have no identity to restrict the node to.
   The server starts, with a warning, and the node is as open as the rest of that ZooKeeper: anyone who can reach
   it can read the token of an engine. Set the type to `KERBEROS` or `DIGEST` to keep the tokens from them.
+- With `DIGEST` the engines that the Thrift and REST frontends of the same server start get the digest too,
+  they need it to register. Their users can read the tokens of the Spark Connect engines, so do not enable
+  those frontends next to this one when the users are not to be trusted with each other's engines.
 - The engines must not run as that identity, otherwise they can read the tokens of the other engines.
   With `KERBEROS`, give the engines their own principal with `kyuubi.ha.zookeeper.engine.auth.principal` and
   `kyuubi.ha.zookeeper.engine.auth.keytab`, which fall back to the ones of the servers when not set.
   With `DIGEST` the server does not pass its credentials to the engines.
   Do not put them in a `kyuubi-defaults.conf` that is readable by the engines either.
 - The node of an engine of the `CONNECTION` level is removed with the connection. The one of a `USER` engine
-  is replaced the next time the engine is launched, so there is one node per user.
+  is replaced the next time the engine is launched, so there is one node per user and subdomain.
 
 ## Spark versions
 
@@ -126,4 +132,7 @@ of the client, which PySpark shows as a `UserWarning`. Allow only the Kyuubi ser
 ## Engine lifecycle
 
 An engine stops after `kyuubi.session.engine.idle.timeout` without a Spark job. Open Spark Connect sessions
-that run nothing do not keep it alive, and a client that comes back after that gets a new engine and a new session.
+that run nothing do not keep it alive. When the engine is gone, the first call of a client that comes back
+fails with `UNAVAILABLE` and the next one gets a new engine and a new session. An engine of the `CONNECTION`
+level is not stopped for having had no Spark job since it started, as the SQL engine is: a client that only
+queries local data runs none.
