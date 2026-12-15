@@ -136,3 +136,12 @@ that run nothing do not keep it alive. When the engine is gone, the first call o
 fails with `UNAVAILABLE` and the next one gets a new engine and a new session. An engine of the `CONNECTION`
 level is not stopped for having had no Spark job since it started, as the SQL engine is: a client that only
 queries local data runs none.
+
+## Session lifecycle
+
+A Spark Connect client does not have to tell the server that it is done, PySpark closes its channel and
+nothing else. A session is closed, which ends the engine of the `CONNECTION` level and removes its token,
+when the client sends `ReleaseSession`, or when every connection the session was used over is closed and
+the session has not been called for 5 minutes. A client that comes back within that time, over a new
+connection, keeps its session. With `kyuubi.session.close.on.disconnect=false` only the first applies, and
+a session that is not released is closed by `kyuubi.session.idle.timeout`, which is 6 hours by default.

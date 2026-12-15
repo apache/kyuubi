@@ -22,6 +22,8 @@ import java.util.UUID
 import java.util.concurrent.{CountDownLatch, Executors, TimeUnit}
 import java.util.concurrent.atomic.AtomicInteger
 
+import scala.concurrent.duration._
+
 import org.mockito.Mockito.when
 import org.scalatestplus.mockito.MockitoSugar.mock
 
@@ -164,6 +166,111 @@ class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
     manager.closeSession(sessionKey)
 
     assert(manager.getConnectionSession(address, Some("alice")) == null)
+  }
+
+  private class ClosingOnDisconnectManager(
+      delayMillis: Long,
+      closeWhenDisconnected: Boolean = true) extends KyuubiGrpcSessionManager {
+    override protected def closeOnDisconnect: Boolean = closeWhenDisconnected
+
+    override protected def closeOnDisconnectDelayMillis: Long = delayMillis
+
+    var customize: KyuubiGrpcSession => Unit = (_: KyuubiGrpcSession) => ()
+
+    override protected def openNewSession(sessionKey: GrpcSessionHandle): KyuubiGrpcSession = {
+      val session = mock[KyuubiGrpcSession]
+      when(session.handle).thenReturn(sessionKey)
+      when(session.user).thenReturn(sessionKey.userId)
+      when(session.name).thenReturn(None)
+      customize(session)
+      setSession(sessionKey, session)
+      session
+    }
+  }
+
+  private val clientAddress = new InetSocketAddress("10.0.0.1", 40000)
+
+  test("a session is closed when its connection is gone and it is not used for the delay") {
+    val manager = new ClosingOnDisconnectManager(delayMillis = 300)
+    val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
+    val session = manager.getOrCreateSession(sessionKey, None)
+    manager.registerConnectionSession(clientAddress, Some("alice"), session)
+
+    manager.unregisterConnection(clientAddress)
+    assert(manager.findSession(sessionKey).contains(session), "it is kept for the delay")
+
+    eventually(timeout(5.seconds), interval(50.milliseconds)) {
+      assert(manager.findSession(sessionKey).isEmpty)
+    }
+    manager.stopDisconnectCloser()
+  }
+
+  test("a session its client came back to over another connection is not closed") {
+    val manager = new ClosingOnDisconnectManager(delayMillis = 300)
+    val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
+    val session = manager.getOrCreateSession(sessionKey, None)
+    manager.registerConnectionSession(clientAddress, Some("alice"), session)
+
+    manager.unregisterConnection(clientAddress)
+    manager.registerConnectionSession(
+      new InetSocketAddress("10.0.0.1", 40001),
+      Some("alice"),
+      session)
+
+    Thread.sleep(900)
+    assert(manager.findSession(sessionKey).contains(session))
+    manager.stopDisconnectCloser()
+  }
+
+  test("a session used after its connection is gone is closed the delay after that use") {
+    val manager = new ClosingOnDisconnectManager(delayMillis = 600)
+    val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
+    // a call that came in 400 ms after the connection was gone, over another that has closed
+    manager.customize = { session =>
+      when(session.lastAccessTime).thenReturn(System.currentTimeMillis() + 400)
+      ()
+    }
+    val session = manager.getOrCreateSession(sessionKey, None)
+    manager.registerConnectionSession(clientAddress, Some("alice"), session)
+
+    manager.unregisterConnection(clientAddress)
+
+    Thread.sleep(700)
+    assert(manager.findSession(sessionKey).contains(session), "closed at the first check")
+    eventually(timeout(5.seconds), interval(50.milliseconds)) {
+      assert(manager.findSession(sessionKey).isEmpty)
+    }
+    manager.stopDisconnectCloser()
+  }
+
+  test("a session with a call in progress is not closed") {
+    val manager = new ClosingOnDisconnectManager(delayMillis = 200)
+    val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
+    manager.customize = { session =>
+      when(session.hasActiveCalls).thenReturn(true)
+      ()
+    }
+    val session = manager.getOrCreateSession(sessionKey, None)
+    manager.registerConnectionSession(clientAddress, Some("alice"), session)
+
+    manager.unregisterConnection(clientAddress)
+
+    Thread.sleep(700)
+    assert(manager.findSession(sessionKey).contains(session))
+    manager.stopDisconnectCloser()
+  }
+
+  test("sessions are kept when kyuubi.session.close.on.disconnect is off") {
+    val manager = new ClosingOnDisconnectManager(delayMillis = 100, closeWhenDisconnected = false)
+    val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
+    val session = manager.getOrCreateSession(sessionKey, None)
+    manager.registerConnectionSession(clientAddress, Some("alice"), session)
+
+    manager.unregisterConnection(clientAddress)
+
+    Thread.sleep(600)
+    assert(manager.findSession(sessionKey).contains(session))
+    manager.stopDisconnectCloser()
   }
 
   private def sessionOf(user: String): KyuubiGrpcSession = {

@@ -114,7 +114,9 @@ class KyuubiGrpcSession(
   // The calls to the engine are not operations of this session, so the operations alone do not
   // tell whether a client is still working: a call in progress does.
   override def getNoOperationTime: Long =
-    if (calls.activeCalls > 0) 0 else super.getNoOperationTime
+    if (hasActiveCalls) 0 else super.getNoOperationTime
+
+  private[kyuubi] def hasActiveCalls: Boolean = calls.activeCalls > 0
 
   override def open(): Unit = {
     // we should call super.open before running launch engine operation

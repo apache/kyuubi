@@ -18,18 +18,20 @@
 package org.apache.kyuubi.session
 
 import java.net.{InetSocketAddress, SocketAddress}
-import java.util.concurrent.{ConcurrentHashMap, Semaphore}
+import java.util.concurrent.{ConcurrentHashMap, ScheduledExecutorService, Semaphore, TimeUnit}
 
+import scala.concurrent.duration._
 import scala.util.control.NonFatal
 
 import org.apache.kyuubi.KyuubiSQLException
 import org.apache.kyuubi.config.KyuubiConf
-import org.apache.kyuubi.config.KyuubiConf.SERVER_LIMIT_ENGINE_CREATION
+import org.apache.kyuubi.config.KyuubiConf.{SERVER_LIMIT_ENGINE_CREATION, SESSION_CLOSE_ON_DISCONNECT}
 import org.apache.kyuubi.engine.KyuubiApplicationManager
 import org.apache.kyuubi.operation.KyuubiGrpcOperationManager
 import org.apache.kyuubi.plugin.{GroupProvider, PluginLoader, SessionConfAdvisor}
 import org.apache.kyuubi.server.KyuubiGrpcMetrics
 import org.apache.kyuubi.service.GrpcRemoteAddressInterceptor
+import org.apache.kyuubi.util.ThreadUtils
 
 class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionManager") {
 
@@ -66,6 +68,20 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
   // from one address, and a call must never be routed to the session of another user.
   private val connectionToSession =
     new ConcurrentHashMap[(SocketAddress, Option[String]), KyuubiGrpcSession]()
+
+  // The connections a session was used over. A client that is gone may come back to its session,
+  // so the session is not closed with its last connection but when it has been unused for
+  // closeOnDisconnectDelayMillis after it.
+  private val sessionConnections =
+    new ConcurrentHashMap[KyuubiGrpcSession, java.util.Set[SocketAddress]]()
+
+  private var disconnectCloser: Option[ScheduledExecutorService] = None
+
+  // kyuubi.session.close.on.disconnect, as it is for the sessions of the Thrift frontend
+  protected def closeOnDisconnect: Boolean = conf != null && conf.get(SESSION_CLOSE_ON_DISCONNECT)
+
+  protected def closeOnDisconnectDelayMillis: Long =
+    KyuubiGrpcSessionManager.CLOSE_ON_DISCONNECT_DELAY.toMillis
 
   override def initialize(conf: KyuubiConf): Unit = {
     this.conf = conf
@@ -179,6 +195,7 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
       handleToSession.remove(handle)
       creationLocks.remove(handle)
     } finally {
+      sessionConnections.keySet().removeIf(_.handle == handle)
       // whatever the close did, a call without a user context is not routed to the session any
       // more, and the session is not counted
       connectionToSession.values().removeIf(_.handle == handle)
@@ -198,6 +215,9 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
       session: KyuubiGrpcSession): Unit = {
     if (remoteAddress != null) {
       connectionToSession.put((remoteAddress, authenticatedUser), session)
+      sessionConnections
+        .computeIfAbsent(session, _ => ConcurrentHashMap.newKeySet[SocketAddress]())
+        .add(remoteAddress)
     }
   }
 
@@ -216,5 +236,75 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
   /** Forgets what is known about a connection that is closed, its address can be reused. */
   private[kyuubi] def unregisterConnection(remoteAddress: SocketAddress): Unit = {
     connectionToSession.keySet().removeIf(_._1 == remoteAddress)
+    sessionConnections.forEach { (session, connections) =>
+      if (connections.remove(remoteAddress) && connections.isEmpty && closeOnDisconnect) {
+        scheduleCloseIfUnused(session, closeOnDisconnectDelayMillis)
+      }
+    }
   }
+
+  private def scheduleCloseIfUnused(session: KyuubiGrpcSession, delayMillis: Long): Unit = {
+    val closer = synchronized {
+      disconnectCloser.getOrElse {
+        val created = ThreadUtils.newDaemonSingleThreadScheduledExecutor(
+          "KyuubiGrpcSessionManager-disconnect-closer")
+        disconnectCloser = Some(created)
+        created
+      }
+    }
+    try {
+      closer.schedule(
+        new Runnable {
+          override def run(): Unit = closeIfUnused(session)
+        },
+        delayMillis,
+        TimeUnit.MILLISECONDS)
+    } catch {
+      case _: java.util.concurrent.RejectedExecutionException => // the manager is stopping
+    }
+  }
+
+  /**
+   * Closes a session that has no connection and has not been used for the delay, which also ends
+   * the engine of the CONNECTION share level. A session that its client came back to is left to
+   * the idle timeout, until its connection is gone again.
+   */
+  private def closeIfUnused(session: KyuubiGrpcSession): Unit = {
+    val connections = sessionConnections.get(session)
+    // gone already, or reached again by a connection
+    if (connections != null && connections.isEmpty) {
+      val unusedFor = System.currentTimeMillis() - session.lastAccessTime
+      if (session.hasActiveCalls || unusedFor < closeOnDisconnectDelayMillis) {
+        val remaining =
+          if (session.hasActiveCalls) closeOnDisconnectDelayMillis
+          else closeOnDisconnectDelayMillis - unusedFor
+        scheduleCloseIfUnused(session, remaining)
+      } else if (handleToSession.remove(session.handle, session)) {
+        info(s"Closing the session ${session.handle}, its client has been gone for " +
+          s"${unusedFor / 1000} s")
+        try {
+          closeSession(session.handle)
+        } catch {
+          case NonFatal(e) => warn(s"Error closing session for ${session.handle}", e)
+        }
+      }
+    }
+  }
+
+  private[kyuubi] def stopDisconnectCloser(): Unit =
+    synchronized(disconnectCloser).foreach(_.shutdownNow())
+
+  override def stop(): Unit = {
+    stopDisconnectCloser()
+    super.stop()
+  }
+}
+
+object KyuubiGrpcSessionManager {
+
+  /**
+   * How long a session whose connections are all gone is kept for its client to come back,
+   * a notebook that lost its network or a client that is restarted.
+   */
+  val CLOSE_ON_DISCONNECT_DELAY: FiniteDuration = 5.minutes
 }
