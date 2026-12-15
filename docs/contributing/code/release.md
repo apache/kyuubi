@@ -287,9 +287,80 @@ apache-kyuubi-${RELEASE_VERSION}-bin.tgz.asc
 apache-kyuubi-${RELEASE_VERSION}-bin.tgz.sha512
 ```
 
-The ATR upload page offers a browser upload, `rsync`, an SVN import from a committee's `dist/dev` area, the `atr`
-command-line client, and a Maven plugin. Kyuubi no longer stages candidates in `dist/dev`; use the browser or the
-upload method shown on the ATR page.
+The browser upload on the ATR compose page is optional. If you run the release build on a remote machine, upload
+the files with the `atr` command-line client or `rsync`. Kyuubi no longer stages candidates in `dist/dev`; do not
+use the SVN import option on the ATR upload page.
+
+### Upload with the `atr` client
+
+Install the client (Python 3.12+ or [uv](https://docs.astral.sh/uv/getting-started/installation/)):
+
+```shell
+uv tool install "apache-trusted-releases @ git+https://github.com/apache/tooling-releases-client"
+```
+
+Create a personal access token on the [Tokens page](https://releases.apache.org/tokens), then configure the client.
+`atr set tokens.pat` prompts for the token without showing it:
+
+```shell
+atr set asf.uid "${ASF_USERNAME}"
+atr set tokens.pat
+atr jwt refresh
+```
+
+Start the release and record the source commit. If you already started the release in the web UI, skip
+`atr release start`.
+
+```shell
+atr release start kyuubi "${RELEASE_VERSION}"
+atr release commit kyuubi "${RELEASE_VERSION}" \
+  "$(git rev-list -n 1 v${RELEASE_VERSION}-rc${RELEASE_RC_NO})"
+```
+
+Upload the six files from `work/release/`:
+
+```shell
+for f in \
+  "apache-kyuubi-${RELEASE_VERSION}-source.tgz" \
+  "apache-kyuubi-${RELEASE_VERSION}-source.tgz.asc" \
+  "apache-kyuubi-${RELEASE_VERSION}-source.tgz.sha512" \
+  "apache-kyuubi-${RELEASE_VERSION}-bin.tgz" \
+  "apache-kyuubi-${RELEASE_VERSION}-bin.tgz.asc" \
+  "apache-kyuubi-${RELEASE_VERSION}-bin.tgz.sha512"; do
+  atr upload kyuubi "${RELEASE_VERSION}" "${f}" "work/release/${f}"
+done
+```
+
+To upload the whole directory over `rsync` instead of uploading files one by one, add an SSH key on the [keys
+page](https://releases.apache.org/keys) and run `atr rsync kyuubi "${RELEASE_VERSION}" work/release/`.
+
+Wait for the checks and inspect blockers and concerns:
+
+```shell
+atr check wait kyuubi "${RELEASE_VERSION}" --timeout 300
+atr check blockers kyuubi "${RELEASE_VERSION}" --members
+atr check concerns kyuubi "${RELEASE_VERSION}" --members
+```
+
+### Upload with `rsync`
+
+Add an SSH public key on the [keys page](https://releases.apache.org/keys). The ATR upload page shows the exact
+`rsync` command for the release, including the ATR host. The command has this form:
+
+```shell
+# Use the host shown on the ATR upload page for this release.
+ATR_HOST=releases.apache.org
+rsync -av -e 'ssh -p 2222' work/release/ \
+  "${ASF_USERNAME}@${ATR_HOST}:/kyuubi/${RELEASE_VERSION}/"
+```
+
+`rsync` sends the contents of `work/release/`, so keep only the release files in that directory. It does not record
+the source commit; record it on the ATR compose page, or with the client:
+
+```shell
+atr release commit kyuubi "${RELEASE_VERSION}" \
+  "$(git rev-list -n 1 v${RELEASE_VERSION}-rc${RELEASE_RC_NO})"
+```
 
 ATR runs archive, signature, checksum, license and source-comparison checks. Resolve any blocker before starting the
 vote. Every upload creates a new revision, so you can replace files and re-run the checks without losing history.
