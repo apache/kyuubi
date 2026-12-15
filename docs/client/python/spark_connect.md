@@ -131,11 +131,12 @@ of the client, which PySpark shows as a `UserWarning`. Allow only the Kyuubi ser
 
 ## Engine lifecycle
 
-An engine stops after `kyuubi.session.engine.idle.timeout` without a Spark job. Open Spark Connect sessions
-that run nothing do not keep it alive. When the engine is gone, the first call of a client that comes back
-fails with `UNAVAILABLE` and the next one gets a new engine and a new session. An engine of the `CONNECTION`
-level is not stopped for having had no Spark job since it started, as the SQL engine is: a client that only
-queries local data runs none.
+An engine stops after `kyuubi.session.engine.idle.timeout` without work. A Spark Connect operation, even one
+that runs no Spark job such as a query of local data, and a Spark job both count as work while they run.
+Open Spark Connect sessions that run nothing do not keep it alive. When the engine is gone, the first call of
+a client that comes back fails with `UNAVAILABLE` and the next one gets a new engine and a new session. An
+engine of the `CONNECTION` level is not stopped for having had no Spark job since it started, as the SQL
+engine is.
 
 ## Session lifecycle
 

@@ -71,6 +71,9 @@ class GrpcAuthenticationInterceptor(providers: Seq[PasswdAuthenticationProvider]
     if (idx <= 0) return Left("Malformed authorization credentials")
     val user = decoded.substring(0, idx)
     val password = decoded.substring(idx + 1)
+    // as the SASL PLAIN of the Thrift frontend, an empty password is never checked: some
+    // providers, such as an LDAP one, take it for an anonymous bind and let the user in
+    if (password.isEmpty) return Left("Invalid credentials")
     val authenticated = providers.exists { provider =>
       try {
         provider.authenticate(user, password)

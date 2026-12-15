@@ -111,6 +111,53 @@ class GrpcAuthenticationInterceptorSuite extends KyuubiFunSuite {
     }
   }
 
+  test("an empty password is rejected without asking the providers") {
+    val method = MethodDescriptor.newBuilder(byteMarshaller, byteMarshaller)
+      .setFullMethodName("test.Service/Whoami")
+      .setType(MethodType.UNARY)
+      .build()
+    val handler = ServerCalls.asyncUnaryCall[Array[Byte], Array[Byte]]((_, observer) => {
+      observer.onNext(GrpcAuthenticationInterceptor.authenticatedUser().get.getBytes(UTF_8))
+      observer.onCompleted()
+    })
+    // a provider that lets everyone in, as an LDAP one does for the anonymous bind of an empty
+    // password
+    val permissiveServer = NettyServerBuilder.forPort(0)
+      .addService(ServerServiceDefinition.builder("test.Service").addMethod(
+        method,
+        handler).build())
+      .intercept(new GrpcAuthenticationInterceptor(Seq(new AcceptAllProvider)))
+      .build()
+      .start()
+    val permissiveChannel =
+      ManagedChannelBuilder.forAddress("localhost", permissiveServer.getPort).usePlaintext().build()
+    try {
+      def call(authorization: String): Either[Status, String] = {
+        val headers = new Metadata()
+        headers.put(GrpcAuthenticationInterceptor.AUTHORIZATION, authorization)
+        try {
+          Right(new String(
+            ClientCalls.blockingUnaryCall[Array[Byte], Array[Byte]](
+              ClientInterceptors.intercept(
+                permissiveChannel,
+                MetadataUtils.newAttachHeadersInterceptor(headers)),
+              method,
+              CallOptions.DEFAULT,
+              Array.empty[Byte]),
+            UTF_8))
+        } catch {
+          case e: StatusRuntimeException => Left(e.getStatus)
+        }
+      }
+      assert(call(basic("alice", "anything")) === Right("alice"))
+      val empty = call(basic("alice", ""))
+      assert(empty.isLeft && empty.left.get.getCode === Status.Code.UNAUTHENTICATED)
+    } finally {
+      permissiveChannel.shutdownNow().awaitTermination(10, TimeUnit.SECONDS)
+      permissiveServer.shutdownNow().awaitTermination(10, TimeUnit.SECONDS)
+    }
+  }
+
   test("NONE does not install an interceptor, passwd methods do, others are rejected") {
     val conf = KyuubiConf(false)
     assert(GrpcAuthenticationInterceptor.create(conf.set(AUTHENTICATION_METHOD, Seq("NONE")))

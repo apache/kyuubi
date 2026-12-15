@@ -27,6 +27,9 @@ import scala.collection.JavaConverters._
 import io.grpc._
 import io.grpc.MethodDescriptor.MethodType
 import io.grpc.netty.NettyServerBuilder
+import org.mockito.ArgumentMatchers.any
+import org.mockito.Mockito.{times, verify}
+import org.scalatestplus.mockito.MockitoSugar.mock
 
 import org.apache.kyuubi.KyuubiFunSuite
 import org.apache.kyuubi.service.GrpcProxyServerCallHandler.byteMarshaller
@@ -108,6 +111,26 @@ class GrpcProxyServerCallHandlerSuite extends KyuubiFunSuite {
     call.halfClose()
     assert(latch.await(10, TimeUnit.SECONDS))
     (status, received.asScala.toSeq)
+  }
+
+  test("a call that can not be resolved is closed once, by the reason it failed") {
+    Seq[Throwable](
+      Status.NOT_FOUND.withDescription("no such session").asRuntimeException(),
+      new IllegalStateException("broken")).foreach { failure =>
+      val handler = new GrpcProxyServerCallHandler {
+        override def resolve(
+            serverCall: ServerCall[Array[Byte], Array[Byte]],
+            firstMessage: Array[Byte]): ResolvedProxyCall = throw failure
+      }
+      val serverCall = mock[ServerCall[Array[Byte], Array[Byte]]]
+      val listener = handler.startCall(serverCall, new Metadata())
+
+      listener.onMessage(Array[Byte](1))
+      // what the transport does after the request is complete
+      listener.onHalfClose()
+
+      verify(serverCall, times(1)).close(any[Status](), any[Metadata]())
+    }
   }
 
   test("proxy unary, server-streaming, client-streaming, bidi and unknown calls") {

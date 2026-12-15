@@ -42,6 +42,11 @@ abstract class AbstractGrpcFrontendService(name: String)
   protected lazy val serverAddr: InetAddress =
     serverHost.map(InetAddress.getByName).getOrElse(JavaUtils.findLocalInetAddress)
 
+  // The address that was chosen, not the name it resolves back to: a name can resolve to
+  // another interface, or to none, such as the host name of a container.
+  private[service] def bindSocketAddress: InetSocketAddress =
+    new InetSocketAddress(serverAddr, portNum)
+
   private lazy val serverThread = new NamedThreadFactory(getName, false).newThread(this)
 
   protected def sparkConnectService: BindableService
@@ -57,7 +62,7 @@ abstract class AbstractGrpcFrontendService(name: String)
   override def initialize(conf: KyuubiConf): Unit = {
     this.conf = conf
     try {
-      val socketAddress = new InetSocketAddress(serverAddr.getHostName, portNum)
+      val socketAddress = bindSocketAddress
       val nettyServerBuilder = NettyServerBuilder
         .forAddress(socketAddress)
         .maxInboundMessageSize(maxInboundMessageSize)

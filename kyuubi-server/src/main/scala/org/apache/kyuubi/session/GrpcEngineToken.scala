@@ -72,7 +72,9 @@ object GrpcEngineToken extends Logging {
 
   def read(discoveryClient: DiscoveryClient, engineSpace: String): String = {
     val path = tokenPath(engineSpace)
-    if (discoveryClient.pathNonExists(path)) {
+    // the key itself: Etcd checks by prefix unless told not to, so the token of another engine
+    // space that starts with this path, `grpc` and `grpc-2`, would be taken for this one
+    if (discoveryClient.pathNonExists(path, isPrefix = false)) {
       throw new KyuubiException(
         s"No token found for the engine of $engineSpace, it was not launched by a gRPC " +
           "frontend of this Kyuubi deployment")
@@ -82,7 +84,7 @@ object GrpcEngineToken extends Logging {
 
   def remove(discoveryClient: DiscoveryClient, engineSpace: String): Unit = {
     val path = tokenPath(engineSpace)
-    if (discoveryClient.pathExists(path)) discoveryClient.delete(path)
+    if (!discoveryClient.pathNonExists(path, isPrefix = false)) discoveryClient.delete(path)
   }
 
   /**

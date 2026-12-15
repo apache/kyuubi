@@ -17,11 +17,15 @@
 
 package org.apache.kyuubi.session
 
+import org.mockito.ArgumentMatchers.{any, anyBoolean}
+import org.mockito.Mockito.{doReturn, mock, never, verify, withSettings, CALLS_REAL_METHODS}
+
 import org.apache.kyuubi.{KyuubiException, KyuubiFunSuite}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_CLIENT_CLASS, HA_ZK_AUTH_DIGEST, HA_ZK_AUTH_TYPE}
 import org.apache.kyuubi.ha.client.AuthTypes
 import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
+import org.apache.kyuubi.ha.client.etcd.EtcdDiscoveryClient
 import org.apache.kyuubi.shaded.zookeeper.KeeperException
 import org.apache.kyuubi.zookeeper.EmbeddedZookeeper
 import org.apache.kyuubi.zookeeper.ZookeeperConf.ZK_CLIENT_PORT
@@ -135,5 +139,27 @@ class GrpcEngineTokenSuite extends KyuubiFunSuite {
   test("an unknown Spark version is not warned about") {
     assert(GrpcEngineToken.warningsFor(None).isEmpty)
     assert(GrpcEngineToken.warningsFor(Some("not-a-version")).isEmpty)
+  }
+
+  // Etcd looks at the keys that start with a path unless told not to, which is the default of
+  // its pathNonExists, and the token space of `default` starts with that of `default-2`.
+  private def etcdWhereOnlyAKeyWithThePathAsPrefixExists(path: String): EtcdDiscoveryClient = {
+    val etcd = mock(classOf[EtcdDiscoveryClient], withSettings().defaultAnswer(CALLS_REAL_METHODS))
+    doReturn(java.lang.Boolean.FALSE, Seq.empty[AnyRef]: _*).when(etcd).pathNonExists(path, true)
+    doReturn(java.lang.Boolean.TRUE, Seq.empty[AnyRef]: _*).when(etcd).pathNonExists(path, false)
+    etcd
+  }
+
+  test("a token is the key of its engine space, not a key that starts with it") {
+    val space = "/kyuubi_test_USER_SPARK_SQL/alice/default"
+    val etcd = etcdWhereOnlyAKeyWithThePathAsPrefixExists(GrpcEngineToken.tokenPath(space))
+    intercept[KyuubiException](GrpcEngineToken.read(etcd, space))
+  }
+
+  test("removing a token does not touch what it is only the prefix of") {
+    val space = "/kyuubi_test_USER_SPARK_SQL/alice/default"
+    val etcd = etcdWhereOnlyAKeyWithThePathAsPrefixExists(GrpcEngineToken.tokenPath(space))
+    GrpcEngineToken.remove(etcd, space)
+    verify(etcd, never()).delete(any[String](), anyBoolean())
   }
 }

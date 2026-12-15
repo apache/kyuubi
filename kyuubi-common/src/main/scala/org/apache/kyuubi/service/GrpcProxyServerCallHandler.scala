@@ -128,6 +128,8 @@ abstract class GrpcProxyServerCallHandler
       headers: Metadata) extends ServerCall.Listener[Array[Byte]] {
 
     private val cancelled = new AtomicBoolean(false)
+    // the call is closed with the reason it could not be resolved, it can not be closed again
+    private var resolveFailed = false
     private var callProxy: CallProxy = _
     serverCall.request(1)
 
@@ -140,11 +142,13 @@ abstract class GrpcProxyServerCallHandler
           resolve(serverCall, firstMessage)
         } catch {
           case e: StatusRuntimeException =>
+            resolveFailed = true
             serverCall.close(
               e.getStatus,
               if (e.getTrailers != null) e.getTrailers else new Metadata())
             return
           case e: Throwable =>
+            resolveFailed = true
             serverCall.close(
               Status.INTERNAL.withDescription(String.valueOf(e.getMessage)),
               new Metadata())
@@ -173,6 +177,9 @@ abstract class GrpcProxyServerCallHandler
 
     override def onHalfClose(): Unit = {
       if (callProxy == null) {
+        if (resolveFailed || cancelled.get) {
+          return
+        }
         serverCall.close(
           Status.UNIMPLEMENTED.withDescription(
             "No request message received, unable to resolve the backend channel"),
