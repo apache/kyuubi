@@ -20,6 +20,7 @@ package org.apache.kyuubi.jdbc.hive;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Matchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -36,6 +37,8 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.GregorianCalendar;
+import java.util.SimpleTimeZone;
 import java.util.TimeZone;
 import java.util.stream.Stream;
 import org.apache.arrow.vector.TimeStampMicroTZVector;
@@ -90,7 +93,7 @@ public class ResultSetTimestampTest {
       {"2026-11-11 12:00:00.123", "Asia/Kathmandu", "2026-11-11T06:15:00.123Z"},
       {"1969-01-01 00:00:00.987654321", "Asia/Shanghai", "1968-12-31T16:00:00.987654321Z"},
       {"2026-03-08 02:30:00.123456", "America/New_York", "2026-03-08T07:30:00.123456Z"},
-      {"2026-11-01 01:30:00.123456", "America/New_York", "2026-11-01T05:30:00.123456Z"}
+      {"2026-11-01 01:30:00.123456", "America/New_York", "2026-11-01T06:30:00.123456Z"}
     };
     return Stream.of("thrift", "arrow")
         .flatMap(
@@ -198,6 +201,96 @@ public class ResultSetTimestampTest {
           assertEquals(false, resultSet.wasNull());
         }
         assertEquals(resultSet.getTimestamp(1), resultSet.getTimestamp(1, null));
+      }
+    } finally {
+      TimeZone.setDefault(original);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"thrift", "arrow-string", "arrow-micros"})
+  public void testCalendarTimestampPreservesLegacyDates(String format) throws Exception {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+      try (ResultSet resultSet = queryResultSet(format, "0001-01-01 00:00:00.123456")) {
+        Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        long before = calendar.getTimeInMillis();
+        Timestamp expected = resultSet.getTimestamp(1);
+        assertEquals(expected, resultSet.getTimestamp(1, calendar));
+        assertEquals(expected, resultSet.getTimestamp("col", calendar));
+        assertEquals(before, calendar.getTimeInMillis());
+      }
+    } finally {
+      TimeZone.setDefault(original);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"thrift", "arrow-string", "arrow-micros"})
+  public void testCalendarTimestampSupportsCustomTimeZone(String format) throws Exception {
+    try (ResultSet resultSet = queryResultSet(format, "2026-11-11 12:00:00.123456")) {
+      Calendar calendar = Calendar.getInstance(new SimpleTimeZone(28_800_000, "Custom"));
+      long before = calendar.getTimeInMillis();
+      Timestamp expected = Timestamp.from(Instant.parse("2026-11-11T04:00:00.123456Z"));
+      assertEquals(expected, resultSet.getTimestamp(1, calendar));
+      assertEquals(expected, resultSet.getTimestamp("col", calendar));
+      assertEquals(before, calendar.getTimeInMillis());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"thrift", "arrow-string"})
+  public void testCalendarTimestampRejectsInvalidMonth(String format) throws Exception {
+    try (ResultSet resultSet = queryResultSet(format, "2026-13-01 12:00:00")) {
+      Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+      assertThrows(SQLException.class, () -> resultSet.getTimestamp(1));
+      assertThrows(SQLException.class, () -> resultSet.getTimestamp(1, calendar));
+      assertThrows(SQLException.class, () -> resultSet.getTimestamp("col", calendar));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"thrift", "arrow"})
+  public void testCalendarTimestampPreservesJulianLeapDay(String format) throws SQLException {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+      Timestamp timestamp = Timestamp.valueOf("1500-02-29 00:00:00.123456789");
+      ResultSet resultSet = resultSet(format, timestamp);
+      Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+      assertEquals(timestamp, resultSet.getTimestamp(1, calendar));
+      assertEquals(timestamp, resultSet.getTimestamp("col", calendar));
+    } finally {
+      TimeZone.setDefault(original);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"thrift", "arrow-string", "arrow-micros"})
+  public void testCalendarTimestampHonorsGregorianCutover(String format) throws Exception {
+    try (ResultSet resultSet = queryResultSet(format, "0001-01-01 00:00:00.123456")) {
+      GregorianCalendar calendar = new GregorianCalendar(TimeZone.getTimeZone("UTC"));
+      calendar.setGregorianChange(new java.util.Date(Long.MIN_VALUE));
+      long before = calendar.getTimeInMillis();
+      Timestamp expected = Timestamp.from(Instant.parse("0001-01-01T00:00:00.123456Z"));
+      assertEquals(expected, resultSet.getTimestamp(1, calendar));
+      assertEquals(expected, resultSet.getTimestamp("col", calendar));
+      assertEquals(before, calendar.getTimeInMillis());
+      assertEquals(new java.util.Date(Long.MIN_VALUE), calendar.getGregorianChange());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"thrift", "arrow-string"})
+  public void testCalendarTimestampAcceptsLegacyTimeFields(String format) throws Exception {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+      try (ResultSet resultSet = queryResultSet(format, "2026-01-01 -1:00:00.123456789")) {
+        Calendar calendar = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        assertEquals(resultSet.getTimestamp(1), resultSet.getTimestamp(1, calendar));
+        assertEquals(resultSet.getTimestamp(1), resultSet.getTimestamp("col", calendar));
       }
     } finally {
       TimeZone.setDefault(original);
