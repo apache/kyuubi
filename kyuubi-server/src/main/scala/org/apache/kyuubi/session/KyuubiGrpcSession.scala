@@ -65,6 +65,7 @@ class KyuubiGrpcSession(
   }
 
   sessionConf.set(FRONTEND_PROTOCOLS, Seq("GRPC"))
+  KyuubiGrpcSession.separateEngineSpace(sessionConf)
 
   lazy val engine: EngineRef = new EngineRef(
     sessionConf,
@@ -262,6 +263,20 @@ class KyuubiGrpcSession(
 }
 
 object KyuubiGrpcSession extends Logging {
+
+  private[kyuubi] val ENGINE_SUBDOMAIN = "grpc"
+
+  /**
+   * An engine space does not tell what protocol its engines speak, so the Spark Connect engine
+   * of a user and the SQL engine of the same user, started by the Thrift or the REST frontend of
+   * the same server, would be one and the same engine. A session that does not name a subdomain
+   * gets one of its own.
+   */
+  private[kyuubi] def separateEngineSpace(conf: KyuubiConf): Unit = {
+    if (conf.get(ENGINE_SHARE_LEVEL_SUBDOMAIN).isEmpty) {
+      conf.set(ENGINE_SHARE_LEVEL_SUBDOMAIN.key, ENGINE_SUBDOMAIN)
+    }
+  }
 
   /**
    * The conf of a session with what the session conf advisors of the admin add to it. Every

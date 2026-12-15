@@ -20,8 +20,13 @@ import java.util.{Collections, Map => JMap}
 
 import scala.collection.JavaConverters._
 
-import org.apache.kyuubi.KyuubiFunSuite
-import org.apache.kyuubi.plugin.SessionConfAdvisor
+import org.apache.kyuubi.{KYUUBI_VERSION, KyuubiFunSuite}
+import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.config.KyuubiConf.{ENGINE_SHARE_LEVEL_SUBDOMAIN, ENGINE_TYPE, GROUP_PROVIDER}
+import org.apache.kyuubi.engine.EngineRef
+import org.apache.kyuubi.engine.EngineType.SPARK_SQL
+import org.apache.kyuubi.engine.ShareLevel.USER
+import org.apache.kyuubi.plugin.{PluginLoader, SessionConfAdvisor}
 
 class KyuubiGrpcSessionSuite extends KyuubiFunSuite {
 
@@ -76,5 +81,26 @@ class KyuubiGrpcSessionSuite extends KyuubiFunSuite {
     val conf = Map("a" -> "client")
     assert(KyuubiGrpcSession.applyConfAdvisors(Seq(advisor(null)), "alice", conf) === conf)
     assert(KyuubiGrpcSession.applyConfAdvisors(Nil, "alice", conf) === conf)
+  }
+
+  private def engineSpaceOf(conf: KyuubiConf): String = {
+    conf.set(GROUP_PROVIDER, "hadoop")
+    new EngineRef(conf, "alice", true, PluginLoader.loadGroupProvider(conf), "id", null).engineSpace
+  }
+
+  test("the engine of a gRPC session is not the engine of the SQL sessions of the user") {
+    val sqlSpace = engineSpaceOf(KyuubiConf().set(ENGINE_TYPE, SPARK_SQL.toString))
+    assert(sqlSpace === s"/kyuubi_${KYUUBI_VERSION}_${USER}_$SPARK_SQL/alice/default")
+
+    val grpcConf = KyuubiConf().set(ENGINE_TYPE, SPARK_SQL.toString)
+    KyuubiGrpcSession.separateEngineSpace(grpcConf)
+    assert(engineSpaceOf(grpcConf) === s"/kyuubi_${KYUUBI_VERSION}_${USER}_$SPARK_SQL/alice/grpc")
+  }
+
+  test("a subdomain that the admin set for the gRPC session is kept") {
+    val conf = KyuubiConf().set(ENGINE_TYPE, SPARK_SQL.toString)
+      .set(ENGINE_SHARE_LEVEL_SUBDOMAIN.key, "analytics")
+    KyuubiGrpcSession.separateEngineSpace(conf)
+    assert(engineSpaceOf(conf).endsWith("/alice/analytics"))
   }
 }
