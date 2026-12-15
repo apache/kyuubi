@@ -109,7 +109,6 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
       // only one of the requests that notice it closes the session
       if (broken && handleToSession.remove(sessionKey, session)) {
         warn(s"The engine of the session $sessionKey is not reachable, replacing the session")
-        unregisterConnectionSession(session)
         try {
           closeSession(sessionKey)
         } catch {
@@ -180,7 +179,9 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
       handleToSession.remove(handle)
       creationLocks.remove(handle)
     } finally {
-      // given back whatever the close did, the session is not counted any more
+      // whatever the close did, a call without a user context is not routed to the session any
+      // more, and the session is not counted
+      connectionToSession.values().removeIf(_.handle == handle)
       Option(limitedSessions.remove(handle)).foreach(userIpAddress =>
         limiter.foreach(_.decrement(userIpAddress)))
     }
@@ -215,14 +216,5 @@ class KyuubiGrpcSessionManager extends GrpcSessionManager("KyuubiGrpcSessionMana
   /** Forgets what is known about a connection that is closed, its address can be reused. */
   private[kyuubi] def unregisterConnection(remoteAddress: SocketAddress): Unit = {
     connectionToSession.keySet().removeIf(_._1 == remoteAddress)
-  }
-
-  private[kyuubi] def unregisterConnectionSession(session: KyuubiGrpcSession): Unit = {
-    val iterator = connectionToSession.entrySet().iterator()
-    while (iterator.hasNext) {
-      if (iterator.next().getValue eq session) {
-        iterator.remove()
-      }
-    }
   }
 }

@@ -143,6 +143,29 @@ class KyuubiGrpcSessionManagerSuite extends KyuubiFunSuite {
     assert(manager.getOrCreateSession(sessionKey, None) eq second)
   }
 
+  test("a closed session is not served to the calls without a user context any more") {
+    val manager = new KyuubiGrpcSessionManager {
+      override protected def openNewSession(sessionKey: GrpcSessionHandle): KyuubiGrpcSession = {
+        val session = mock[KyuubiGrpcSession]
+        when(session.handle).thenReturn(sessionKey)
+        when(session.user).thenReturn(sessionKey.userId)
+        when(session.name).thenReturn(None)
+        setSession(sessionKey, session)
+        session
+      }
+    }
+    val sessionKey = new GrpcSessionHandle("alice", UUID.randomUUID().toString)
+    val address = new InetSocketAddress("10.0.0.1", 40000)
+    val session = manager.getOrCreateSession(sessionKey, None)
+    manager.registerConnectionSession(address, Some("alice"), session)
+    assert(manager.getConnectionSession(address, Some("alice")) eq session)
+
+    // what the idle checker does
+    manager.closeSession(sessionKey)
+
+    assert(manager.getConnectionSession(address, Some("alice")) == null)
+  }
+
   private def sessionOf(user: String): KyuubiGrpcSession = {
     val session = mock[KyuubiGrpcSession]
     when(session.user).thenReturn(user)

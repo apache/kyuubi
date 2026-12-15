@@ -177,7 +177,6 @@ class KyuubiGrpcBackendService extends AbstractBackendService("KyuubiGrpcBackend
 
             override def onCompleted(): Unit = {
               try {
-                sessionManager.unregisterConnectionSession(session)
                 sessionManager.closeSession(session.handle)
               } finally {
                 respObserver.onCompleted()
