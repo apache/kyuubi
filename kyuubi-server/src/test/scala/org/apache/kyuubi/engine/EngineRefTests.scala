@@ -32,8 +32,10 @@ import org.apache.kyuubi.config.KyuubiConf._
 import org.apache.kyuubi.engine.EngineType._
 import org.apache.kyuubi.engine.ShareLevel._
 import org.apache.kyuubi.ha.HighAvailabilityConf
+import org.apache.kyuubi.ha.client.DiscoveryClient
 import org.apache.kyuubi.ha.client.DiscoveryClientProvider
 import org.apache.kyuubi.ha.client.DiscoveryPaths
+import org.apache.kyuubi.ha.client.EngineLoad
 import org.apache.kyuubi.metrics.MetricsConstants.{ENGINE_STARTUP_TIME, ENGINE_TOTAL}
 import org.apache.kyuubi.metrics.MetricsSystem
 import org.apache.kyuubi.plugin.PluginLoader
@@ -376,6 +378,85 @@ trait EngineRefTests extends KyuubiFunSuite {
     conf.set(ENGINE_POOL_IGNORE_SUBDOMAIN, true)
     val engine4 = new EngineRef(conf, user, true, PluginLoader.loadGroupProvider(conf), id, null)
     assert(engine4.subdomain.startsWith("engine-pool-"))
+  }
+
+  test("ADAPTIVE engine pool select policy") {
+    val poolName = "adaptive-pool"
+    conf.set(ENGINE_SHARE_LEVEL, USER.toString)
+    conf.set(ENGINE_TYPE, SPARK_SQL.toString)
+    conf.set(ENGINE_POOL_NAME, poolName)
+    conf.set(ENGINE_POOL_SIZE, 3)
+    conf.set(ENGINE_POOL_SELECT_POLICY, "ADAPTIVE")
+    conf.set(ENGINE_POOL_ADAPTIVE_SESSION_THRESHOLD, 2)
+    conf.set(HighAvailabilityConf.HA_NAMESPACE, s"engine_adaptive_${UUID.randomUUID()}")
+    conf.set(HighAvailabilityConf.HA_ADDRESSES, getConnectString())
+
+    def space(index: Int): String = DiscoveryPaths.makePath(
+      s"${conf.get(HighAvailabilityConf.HA_NAMESPACE)}_${KYUUBI_VERSION}_${USER}_$SPARK_SQL",
+      user,
+      s"$poolName-$index")
+    def chosen(): String =
+      new EngineRef(conf, user, true, PluginLoader.loadGroupProvider(conf), "id", null).subdomain
+
+    val engines = scala.collection.mutable.Map[Int, DiscoveryClient]()
+    try {
+      DiscoveryClientProvider.withDiscoveryClient(conf) { client =>
+        def report(index: Int, load: EngineLoad): Unit = {
+          val path = EngineLoad.path(space(index))
+          if (client.pathNonExists(path)) client.create(path, "PERSISTENT")
+          client.setData(path, load.encode)
+        }
+        def run(index: Int, load: EngineLoad): Unit = {
+          engines.getOrElseUpdate(
+            index, {
+              val engine = DiscoveryClientProvider.createDiscoveryClient(conf)
+              engine.createClient()
+              engine.createAndGetServiceNode(conf, space(index), s"localhost:${10000 + index}")
+              engine
+            })
+          report(index, load)
+        }
+
+        assert(chosen() == s"$poolName-0", "an empty pool starts with one engine")
+        run(0, EngineLoad(1, 0))
+        assert(chosen() == s"$poolName-0", "under the threshold: reuse the running engine")
+        run(0, EngineLoad(2, 0))
+        assert(chosen() == s"$poolName-1", "busy: launch the next engine")
+        run(1, EngineLoad(0, 5))
+        assert(chosen() == s"$poolName-1", "least loaded running engine")
+
+        engines.remove(0).foreach(_.closeClient())
+        report(0, EngineLoad(5, 0))
+        run(1, EngineLoad(2, 0))
+        // etcd drops the node when the engine's lease expires (kyuubi.ha.etcd.lease.timeout)
+        eventually(Timeout(30.seconds)) {
+          assert(chosen() == s"$poolName-0", "a report of an unregistered engine is ignored")
+        }
+      }
+    } finally {
+      engines.values.foreach(_.closeClient())
+      conf.unset(ENGINE_POOL_SELECT_POLICY)
+      conf.unset(ENGINE_POOL_ADAPTIVE_SESSION_THRESHOLD)
+    }
+  }
+
+  test("ADAPTIVE engine pool select policy falls back to RANDOM for non-Spark engines") {
+    conf.set(ENGINE_SHARE_LEVEL, USER.toString)
+    conf.set(ENGINE_TYPE, FLINK_SQL.toString)
+    conf.set(ENGINE_POOL_NAME, "adaptive-fallback")
+    conf.set(ENGINE_POOL_SIZE, 3)
+    conf.set(ENGINE_POOL_SELECT_POLICY, "ADAPTIVE")
+    conf.set(HighAvailabilityConf.HA_NAMESPACE, s"engine_adaptive_${UUID.randomUUID()}")
+    conf.set(HighAvailabilityConf.HA_ADDRESSES, getConnectString())
+    try {
+      val subdomains = (0 until 50).map { _ =>
+        new EngineRef(conf, user, true, PluginLoader.loadGroupProvider(conf), "id", null).subdomain
+      }.toSet
+      assert(subdomains.forall(_.startsWith("adaptive-fallback-")))
+      assert(subdomains.size > 1, "RANDOM spreads over the pool; ADAPTIVE would pick slot 0")
+    } finally {
+      conf.unset(ENGINE_POOL_SELECT_POLICY)
+    }
   }
 
   test("deregister engine with existing host port") {
