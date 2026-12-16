@@ -177,16 +177,18 @@ trait DiscoveryClient extends Logging {
       useProtection: Boolean = false): Unit
 
   /**
-   * Create a persistent node, replacing the one at the path, that only the identity this client
-   * authenticated with can read and change. The nodes of the discovery are readable by anyone
-   * to let the clients find the services, so this is for data that must not be. A client that
-   * is not configured to authenticate has no identity, and the node is as open as the rest of
-   * its discovery, as is the key of a discovery that can not restrict one, such as Etcd.
+   * Create a node that is gone with this client, like the node of a service, that only the
+   * given identities can read. The nodes of the discovery are readable by anyone to let the clients
+   * find the services, so this is for data that must not be, like the token of an engine, which
+   * its engine publishes for the servers.
    *
-   * @throws org.apache.kyuubi.KyuubiException if the authentication this client is configured
-   *                                           with gave it no identity
+   * @param readers the identities allowed to read the node, as the `scheme:id` of a ZooKeeper
+   *                ACL, e.g. `digest:user:hash` or `sasl:principal`. Without any the node is as
+   *                open as the rest of its discovery, as it is in a discovery that can not
+   *                restrict a key, such as Etcd, which ignores them.
+   * @throws org.apache.kyuubi.KyuubiException if a node can not be created with them
    */
-  def createProtectedNode(path: String, data: Array[Byte]): Unit
+  def createEphemeralNode(path: String, data: Array[Byte], readers: Seq[String]): Unit
 
   /**
    * Atomically get an Int number and add one

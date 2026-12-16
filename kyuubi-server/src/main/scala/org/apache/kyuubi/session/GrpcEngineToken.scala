@@ -18,34 +18,40 @@
 package org.apache.kyuubi.session
 
 import java.nio.charset.StandardCharsets.UTF_8
-import java.security.SecureRandom
+import java.security.{MessageDigest, SecureRandom}
 import java.util.Base64
 
 import scala.util.Try
 
 import org.apache.kyuubi.{KyuubiException, Logging}
 import org.apache.kyuubi.config.KyuubiConf
-import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_CLIENT_CLASS, HA_ZK_AUTH_DIGEST, HA_ZK_AUTH_TYPE}
-import org.apache.kyuubi.ha.client.{AuthTypes, DiscoveryClient}
+import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_CLIENT_CLASS, HA_ZK_AUTH_DIGEST, HA_ZK_AUTH_PRINCIPAL, HA_ZK_AUTH_TYPE}
+import org.apache.kyuubi.ha.client.{AuthTypes, DiscoveryClient, DiscoveryPaths}
 import org.apache.kyuubi.ha.client.zookeeper.ZookeeperDiscoveryClient
-import org.apache.kyuubi.util.SemanticVersion
+import org.apache.kyuubi.util.{KyuubiHadoopUtils, SemanticVersion}
 
 /**
  * The token that protects the Spark Connect port of an engine. Spark Connect checks one fixed
  * token on every call, so the engine is launched with it and the server presents it when it
  * proxies a call to that engine.
  *
- * Every launch of an engine gets a random token. It is kept in a ZooKeeper node of its own, that
- * only the identity of the servers can read, so the servers that did not launch the engine
- * find it there. It is not kept in the discovery node of the engine, which anyone can read, and
- * the engine does not get the credentials to read it.
+ * Every launch of an engine gets a random token. The engine publishes it itself, in an ephemeral
+ * node of its own that only the servers can read, so the servers that did not launch the engine
+ * find it there, and it is gone with the engine however that ends. It is not kept in the
+ * discovery node of the engine, which anyone can read.
  */
 object GrpcEngineToken extends Logging {
 
   final val TOKEN_KEY = "spark.connect.authenticate.token"
 
+  /**
+   * Who the engine lets read its token node, the identities of the servers in the ZooKeeper ACL
+   * form, comma separated. The engine can not tell them itself, as it gets no credentials of the
+   * servers. Mirrored by the engine.
+   */
+  final val TOKEN_READERS_KEY = "spark.kyuubi.grpc.token.readers"
+
   final private val TOKEN_BYTES = 32
-  final private val TOKEN_SPACE_SUFFIX = "_token"
 
   private lazy val random = new SecureRandom()
 
@@ -55,36 +61,44 @@ object GrpcEngineToken extends Logging {
     Base64.getUrlEncoder.withoutPadding().encodeToString(bytes)
   }
 
-  /**
-   * Where the token of the engine of the engine space is kept. It is a space of its own, next
-   * to the one of the engines, as the nodes of the latter can be read by anyone.
-   */
-  def tokenPath(engineSpace: String): String = {
-    val segments = engineSpace.split("/").filter(_.nonEmpty)
-    segments.headOption match {
-      case Some(root) => ("" +: (root + TOKEN_SPACE_SUFFIX) +: segments.tail).mkString("/")
-      case None => throw new IllegalArgumentException(s"Invalid engine space: $engineSpace")
-    }
-  }
+  /** Where the engine of this launch of the engine space publishes its token. */
+  def tokenPath(engineSpace: String, engineRefId: String): String =
+    DiscoveryPaths.engineTokenPath(engineSpace, engineRefId)
 
-  def publish(discoveryClient: DiscoveryClient, engineSpace: String, token: String): Unit =
-    discoveryClient.createProtectedNode(tokenPath(engineSpace), token.getBytes(UTF_8))
-
-  def read(discoveryClient: DiscoveryClient, engineSpace: String): String = {
-    val path = tokenPath(engineSpace)
-    // the key itself: Etcd checks by prefix unless told not to, so the token of another engine
-    // space that starts with this path, `grpc` and `grpc-2`, would be taken for this one
+  def read(discoveryClient: DiscoveryClient, engineSpace: String, engineRefId: String): String = {
+    val path = tokenPath(engineSpace, engineRefId)
+    // the key itself: Etcd checks by prefix unless told not to, so the token of another launch
+    // whose id starts with this one would be taken for this one
     if (discoveryClient.pathNonExists(path, isPrefix = false)) {
       throw new KyuubiException(
-        s"No token found for the engine of $engineSpace, it was not launched by a gRPC " +
-          "frontend of this Kyuubi deployment")
+        s"No token found for the engine $engineRefId of $engineSpace, it was not launched by " +
+          "a gRPC frontend of this Kyuubi deployment, or it is gone")
     }
     new String(discoveryClient.getData(path), UTF_8)
   }
 
-  def remove(discoveryClient: DiscoveryClient, engineSpace: String): Unit = {
-    val path = tokenPath(engineSpace)
-    if (!discoveryClient.pathNonExists(path, isPrefix = false)) discoveryClient.delete(path)
+  /**
+   * The identities of the servers that the engine lets read its token: the ones this server
+   * authenticates to ZooKeeper with, as the ACL of the node names them. The engines of the
+   * other servers of the deployment are expected to share them. None when the servers do not
+   * authenticate, which leaves the node as open as the rest of that ZooKeeper.
+   */
+  def readers(conf: KyuubiConf): Seq[String] = {
+    if (!classOf[ZookeeperDiscoveryClient].getName.equals(conf.get(HA_CLIENT_CLASS))) return Nil
+    AuthTypes.withName(conf.get(HA_ZK_AUTH_TYPE)) match {
+      case AuthTypes.DIGEST =>
+        conf.get(HA_ZK_AUTH_DIGEST).toSeq.map { credentials =>
+          // what ZooKeeper keeps of the password: the engine gets this, never the password
+          val user = credentials.takeWhile(_ != ':')
+          val hash = MessageDigest.getInstance("SHA-1").digest(credentials.getBytes(UTF_8))
+          s"digest:$user:${Base64.getEncoder.encodeToString(hash)}"
+        }
+      case AuthTypes.KERBEROS =>
+        conf.get(HA_ZK_AUTH_PRINCIPAL).toSeq.map { principal =>
+          s"sasl:${KyuubiHadoopUtils.getServerPrincipal(principal)}"
+        }
+      case _ => Nil
+    }
   }
 
   /**
@@ -112,13 +126,14 @@ object GrpcEngineToken extends Logging {
   }
 
   /**
-   * Sets the token of the engine in its launch conf. It has to be set after the conf of the
-   * session was applied, which is what keeps a session from choosing the token of its engine.
-   * The digest credentials of the servers are withheld from the engine, as with them it could
-   * read the tokens of the other engines.
+   * Sets the token of the engine in its launch conf, and who may read it where the engine
+   * publishes it. It has to be set after the conf of the session was applied, which is what
+   * keeps a session from choosing the token of its engine. The digest credentials of the servers
+   * are withheld from the engine, as with them it could read the tokens of the other engines.
    */
-  def applyTo(engineConf: KyuubiConf, token: String): KyuubiConf = {
+  def applyTo(engineConf: KyuubiConf, token: String, readers: Seq[String]): KyuubiConf = {
     engineConf.unset(HA_ZK_AUTH_DIGEST)
+    engineConf.set(TOKEN_READERS_KEY, readers.mkString(","))
     engineConf.set(TOKEN_KEY, token)
   }
 

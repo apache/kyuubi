@@ -23,14 +23,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.collection.JavaConverters._
+import scala.util.control.NonFatal
 
 import com.google.common.annotations.VisibleForTesting
 
 import org.apache.kyuubi.{KYUUBI_VERSION, KyuubiException, KyuubiSQLException, Logging}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiReservedKeys.KYUUBI_ENGINE_ID
-import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ENGINE_REF_ID, HA_ZK_AUTH_TYPE, HA_ZK_NODE_TIMEOUT, HA_ZK_PUBLISH_CONFIGS}
-import org.apache.kyuubi.ha.client.{AuthTypes, DiscoveryClient, ServiceDiscovery, ServiceNodeInfo}
+import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ENGINE_REF_ID, HA_ZK_NODE_TIMEOUT, HA_ZK_PUBLISH_CONFIGS}
+import org.apache.kyuubi.ha.client.{DiscoveryClient, ServiceDiscovery, ServiceNodeInfo}
 import org.apache.kyuubi.ha.client.zookeeper.ZookeeperClientProvider.{buildZookeeperClient, getGracefulStopThreadDelay}
 import org.apache.kyuubi.ha.client.zookeeper.ZookeeperDiscoveryClient.connectionChecker
 import org.apache.kyuubi.shaded.curator.framework.CuratorFramework
@@ -43,8 +44,8 @@ import org.apache.kyuubi.shaded.curator.retry.RetryForever
 import org.apache.kyuubi.shaded.curator.utils.ZKPaths
 import org.apache.kyuubi.shaded.zookeeper.{CreateMode, KeeperException, WatchedEvent, Watcher, ZooDefs}
 import org.apache.kyuubi.shaded.zookeeper.CreateMode.PERSISTENT
-import org.apache.kyuubi.shaded.zookeeper.KeeperException.{InvalidACLException, NodeExistsException, NoNodeException}
-import org.apache.kyuubi.shaded.zookeeper.data.ACL
+import org.apache.kyuubi.shaded.zookeeper.KeeperException.{InvalidACLException, NodeExistsException}
+import org.apache.kyuubi.shaded.zookeeper.data.{ACL, Id}
 import org.apache.kyuubi.util.IPStackUtils
 import org.apache.kyuubi.util.ThreadUtils
 
@@ -55,6 +56,10 @@ class ZookeeperDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
   private var watcher: DeRegisterWatcher = _
 
   override def createClient(): Unit = {
+    zkClient.getConnectionStateListenable.addListener(new ConnectionStateListener {
+      override def stateChanged(client: CuratorFramework, newState: ConnectionState): Unit =
+        if (newState == RECONNECTED) recreateEphemeralNodes()
+    })
     zkClient.start()
   }
 
@@ -303,35 +308,50 @@ class ZookeeperDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
    * A ZooKeeper that is not authenticated has no identity to restrict the node to, and refuses
    * such an ACL, so the node is open there as is every other node of that ZooKeeper.
    */
-  private[client] def protectedNodeAcl: java.util.List[ACL] = {
-    if (AuthTypes.withName(conf.get(HA_ZK_AUTH_TYPE)) == AuthTypes.NONE) {
-      ZooDefs.Ids.OPEN_ACL_UNSAFE
-    } else {
-      ZooDefs.Ids.CREATOR_ALL_ACL
+  // What a node is created with, kept to create it again when the session of this client is lost
+  // and a new one is made, which is what removes an ephemeral node.
+  private val ephemeralNodes =
+    new java.util.concurrent.ConcurrentHashMap[String, (Array[Byte], java.util.List[ACL])]()
+
+  override def createEphemeralNode(
+      path: String,
+      data: Array[Byte],
+      readers: Seq[String]): Unit = {
+    val acl = readers match {
+      case Seq() => ZooDefs.Ids.OPEN_ACL_UNSAFE
+      case ids => ids.map(readerAcl).asJava
     }
+    ephemeralNodes.put(path, (data, acl))
+    createEphemeral(path, data, acl)
   }
 
-  override def createProtectedNode(path: String, data: Array[Byte]): Unit = {
-    try {
-      // the node of an earlier owner may have an ACL that is not the one required here
-      zkClient.delete().forPath(path)
-    } catch {
-      case _: NoNodeException =>
-    }
+  private def readerAcl(reader: String): ACL = reader.split(":", 2) match {
+    case Array(scheme, id) if scheme.nonEmpty && id.nonEmpty =>
+      new ACL(ZooDefs.Perms.READ, new Id(scheme, id))
+    case _ => throw new KyuubiException(s"Not a reader of the form scheme:id: $reader")
+  }
+
+  private def createEphemeral(path: String, data: Array[Byte], acl: java.util.List[ACL]): Unit = {
     try {
       zkClient.create()
         .creatingParentsIfNeeded()
-        .withMode(PERSISTENT)
-        .withACL(protectedNodeAcl)
+        .withMode(CreateMode.EPHEMERAL)
+        .withACL(acl)
         .forPath(path, data)
     } catch {
+      case _: NodeExistsException => // made by the retry of a lost response
       case e: InvalidACLException =>
-        throw new KyuubiException(
-          s"Can not protect $path, the ZooKeeper client did not get an authenticated identity " +
-            s"from ${HA_ZK_AUTH_TYPE.key}=${conf.get(HA_ZK_AUTH_TYPE)}",
-          e)
+        throw new KyuubiException(s"Can not create $path with the readers given for it", e)
     }
   }
+
+  private def recreateEphemeralNodes(): Unit =
+    ephemeralNodes.asScala.foreach { case (path, (data, acl)) =>
+      try createEphemeral(path, data, acl)
+      catch {
+        case NonFatal(e) => warn(s"Failed to create $path again after the session was lost", e)
+      }
+    }
 
   override def getAndIncrement(path: String, delta: Int = 1): Int = {
     val dai = new DistributedAtomicInteger(zkClient, path, new RetryForever(1000))

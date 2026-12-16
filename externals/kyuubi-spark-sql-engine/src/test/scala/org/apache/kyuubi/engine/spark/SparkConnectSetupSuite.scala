@@ -20,7 +20,9 @@ package org.apache.kyuubi.engine.spark
 import org.apache.spark.SparkConf
 
 import org.apache.kyuubi.{KyuubiException, KyuubiFunSuite}
+import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.engine.spark.SparkConnectSetup._
+import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ENGINE_REF_ID, HA_NAMESPACE}
 
 /** Stands in for the Spark Connect service, which has the same shape as the real one. */
 object FakeLocalPortService {
@@ -90,5 +92,45 @@ class SparkConnectSetupSuite extends KyuubiFunSuite {
       SparkConnectSetup.requireConnectAvailable("org.apache.kyuubi.NoSuchPlugin")
     }
     assert(e.getMessage.contains("spark-connect"))
+  }
+
+  private case class Published(path: String, data: String, readers: Seq[String])
+
+  private def publishTo(published: scala.collection.mutable.Buffer[Published])(
+      path: String,
+      data: Array[Byte],
+      readers: Seq[String]): Unit = published += Published(path, new String(data, "UTF-8"), readers)
+
+  test("the engine publishes its token for the readers the server named, before it registers") {
+    val published = scala.collection.mutable.Buffer[Published]()
+    val kyuubiConf = KyuubiConf(false)
+      .set(HA_NAMESPACE, "/kyuubi_1.14.0_USER_SPARK_SQL/alice/grpc")
+      .set(HA_ENGINE_REF_ID, "ref1")
+    val sparkConf = new SparkConf(false)
+      .set(AUTHENTICATE_TOKEN_KEY, "t0ken")
+      .set(TOKEN_READERS_KEY, "digest:server:hash, sasl:kyuubi ,")
+    publishEngineToken(publishTo(published), kyuubiConf, sparkConf, Map.empty)
+    assert(published === Seq(Published(
+      "/kyuubi_1.14.0_USER_SPARK_SQL_token/alice/grpc/ref1",
+      "t0ken",
+      Seq("digest:server:hash", "sasl:kyuubi"))))
+  }
+
+  test("an engine that no server launched publishes no token") {
+    val published = scala.collection.mutable.Buffer[Published]()
+    val namespaced = KyuubiConf(false).set(HA_NAMESPACE, "/kyuubi_x/alice/grpc")
+    // no ref id
+    publishEngineToken(
+      publishTo(published),
+      namespaced,
+      new SparkConf(false).set(AUTHENTICATE_TOKEN_KEY, "t0ken"),
+      Map.empty)
+    // no token
+    publishEngineToken(
+      publishTo(published),
+      namespaced.clone.set(HA_ENGINE_REF_ID, "ref1"),
+      new SparkConf(false),
+      Map.empty)
+    assert(published.isEmpty)
   }
 }

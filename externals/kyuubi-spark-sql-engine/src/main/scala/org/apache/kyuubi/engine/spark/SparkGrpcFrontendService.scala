@@ -32,9 +32,20 @@ class SparkGrpcFrontendService(
    */
   override def connectionUrl: String = _connectionUrl
 
+  private lazy val engineDiscovery = new EngineServiceDiscovery(this)
+
   override lazy val discoveryService: Option[Service] = {
     assert(ServiceDiscovery.supportServiceDiscovery(conf))
-    Some(new EngineServiceDiscovery(this))
+    Some(engineDiscovery)
+  }
+
+  override def start(): Unit = {
+    // before the engine registers, which is when the servers start to look for the token
+    SparkConnectSetup.publishEngineToken(
+      engineDiscovery.discoveryClient.createEphemeralNode,
+      conf,
+      SparkGrpcEngine.sparkConf)
+    super.start()
   }
 
   override def initialize(conf: KyuubiConf): Unit = {

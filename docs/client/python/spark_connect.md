@@ -90,14 +90,17 @@ Every engine listens for Spark Connect on its own port. The server launches it w
 used by going around the server. A session can not set it. The credentials the client gave to Kyuubi are not
 passed on to the engine.
 
-A token is generated for every launch of an engine and kept in a ZooKeeper node next to the
-engine space, `<namespace>_token/<user>/<subdomain>` instead of `<namespace>/<user>/<subdomain>`. The
-subdomain of a Spark Connect engine is `grpc` unless the session sets one, so it is not the engine of the SQL
-sessions of the same user, which the Thrift and REST frontends of the same server start. For the
-`CONNECTION` level the last part is the id of the session.
-The Kyuubi servers of a high availability setup read it there when they did not launch the engine. The node
-is readable and writable only by the ZooKeeper identity the servers authenticated with, while the nodes of the
-discovery are readable by anyone. Hence:
+A token is generated for every launch of an engine. The engine publishes it itself, in an ephemeral ZooKeeper
+node next to its engine space, `<namespace>_token/<user>/<subdomain>/<engine ref id>` instead of
+`<namespace>/<user>/<subdomain>`, before it registers. The node is gone with the engine however it ends, even
+when the server that launched it is stopped. The subdomain of a Spark Connect engine is `grpc` unless the session
+sets one, so it is not the engine of the SQL sessions of the same user, which the Thrift and REST frontends of
+the same server start. For the `CONNECTION` level the subdomain part is the id of the session.
+The Kyuubi servers of a high availability setup read the node when they did not launch the engine. The servers
+tell the engine, when they launch it, whose identity may read the node (`spark.kyuubi.grpc.token.readers`): the
+digest of `kyuubi.ha.zookeeper.auth.digest` for `DIGEST`, never the password, and the principal of
+`kyuubi.ha.zookeeper.auth.principal` for `KERBEROS`. The nodes of the discovery are readable by anyone, this one
+is not. Hence:
 
 - With `kyuubi.ha.zookeeper.auth.type=DIGEST` the `kyuubi.ha.zookeeper.auth.digest` is required, or the server
   does not start.
@@ -110,13 +113,12 @@ discovery are readable by anyone. Hence:
 - With `DIGEST` the engines that the Thrift and REST frontends of the same server start get the digest too,
   they need it to register. Their users can read the tokens of the Spark Connect engines, so do not enable
   those frontends next to this one when the users are not to be trusted with each other's engines.
-- The engines must not run as that identity, otherwise they can read the tokens of the other engines.
-  With `KERBEROS`, give the engines their own principal with `kyuubi.ha.zookeeper.engine.auth.principal` and
-  `kyuubi.ha.zookeeper.engine.auth.keytab`, which fall back to the ones of the servers when not set.
-  With `DIGEST` the server does not pass its credentials to the engines.
+- The engines must not run as the identity of the servers, otherwise they can read the tokens of the other
+  engines. With `KERBEROS`, give the engines their own principal with
+  `kyuubi.ha.zookeeper.engine.auth.principal` and `kyuubi.ha.zookeeper.engine.auth.keytab`, which fall back to
+  the ones of the servers when not set. With `DIGEST` the server does not pass its credentials to the engines.
   Do not put them in a `kyuubi-defaults.conf` that is readable by the engines either.
-- The node of an engine of the `CONNECTION` level is removed with the connection. The one of a `USER` engine
-  is replaced the next time the engine is launched, so there is one node per user and subdomain.
+- With `KERBEROS` the servers of a deployment have to share the principal, as the node names one.
 
 ## Spark versions
 
@@ -141,7 +143,7 @@ engine is.
 ## Session lifecycle
 
 A Spark Connect client does not have to tell the server that it is done, PySpark closes its channel and
-nothing else. A session is closed, which ends the engine of the `CONNECTION` level and removes its token,
+nothing else. A session is closed, which ends the engine of the `CONNECTION` level,
 when the client sends `ReleaseSession`, or when every connection the session was used over is closed and
 the session has not been called for 5 minutes. A client that comes back within that time, over a new
 connection, keeps its session. With `kyuubi.session.close.on.disconnect=false` only the first applies, and

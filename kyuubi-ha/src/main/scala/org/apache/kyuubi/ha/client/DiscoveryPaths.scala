@@ -23,4 +23,24 @@ object DiscoveryPaths {
   def makePath(parent: String, firstChild: String, restChildren: String*): String = {
     ZKPaths.makePath(parent, firstChild, restChildren: _*)
   }
+
+  final private val TOKEN_SPACE_SUFFIX = "_token"
+
+  /**
+   * Where the engine of an engine space publishes its token: a space of its own next to the
+   * one of the engines, as the nodes of the latter can be read by anyone, with a node per launch,
+   * as the engine of the space may be replaced while the old one is still there. The space of
+   * a `CONNECTION` engine already ends with its ref id, repeating it would leave an empty node
+   * behind for every connection once the token is gone with its engine.
+   */
+  def engineTokenPath(engineSpace: String, engineRefId: String): String = {
+    val segments = engineSpace.split("/").filter(_.nonEmpty)
+    segments.headOption match {
+      case Some(root) =>
+        val launch =
+          if (segments.last == engineRefId) segments.tail else segments.tail :+ engineRefId
+        ("" +: (root + TOKEN_SPACE_SUFFIX) +: launch).mkString("/")
+      case None => throw new IllegalArgumentException(s"Invalid engine space: $engineSpace")
+    }
+  }
 }

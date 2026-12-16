@@ -170,6 +170,8 @@ object SparkGrpcEngine extends Logging {
 
   def kyuubiConf: KyuubiConf = _kyuubiConf
 
+  def sparkConf: SparkConf = _sparkConf
+
   var currentEngine: Option[SparkGrpcEngine] = None
 
   private lazy val user = currentUser

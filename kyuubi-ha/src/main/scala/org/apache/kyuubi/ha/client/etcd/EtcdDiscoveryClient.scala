@@ -310,10 +310,28 @@ class EtcdDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
       ByteSequence.from(initData.getBytes())).get()
   }
 
-  // A key of Etcd has no access control of its own, it is as open as the rest of the keys
-  // to the clients that reach the cluster, and a put replaces the key that was there.
-  override def createProtectedNode(path: String, data: Array[Byte]): Unit =
-    setData(path, data)
+  // A key of Etcd has no access control of its own, it is as open as the rest of the keys to the
+  // clients that reach the cluster, so the readers are not used. The key is bound to a lease
+  // that this client keeps alive, so it is gone with the client as the node of a service is.
+  override def createEphemeralNode(
+      path: String,
+      data: Array[Byte],
+      readers: Seq[String]): Unit = {
+    val leaseId = client.getLeaseClient.grant(leaseTTL).get().getID
+    client.getLeaseClient.keepAlive(
+      leaseId,
+      new StreamObserver[LeaseKeepAliveResponse] {
+        override def onNext(v: LeaseKeepAliveResponse): Unit = ()
+
+        override def onError(throwable: Throwable): Unit = ()
+
+        override def onCompleted(): Unit = ()
+      })
+    client.getKVClient.put(
+      ByteSequence.from(path.getBytes()),
+      ByteSequence.from(data),
+      PutOption.newBuilder().withLeaseId(leaseId).build()).get()
+  }
 
   override def getAndIncrement(path: String, delta: Int = 1): Int = {
     val lockPath = s"${path}_tmp_for_lock"

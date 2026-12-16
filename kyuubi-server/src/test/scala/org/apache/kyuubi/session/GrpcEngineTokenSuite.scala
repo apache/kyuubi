@@ -17,13 +17,16 @@
 
 package org.apache.kyuubi.session
 
-import org.mockito.ArgumentMatchers.{any, anyBoolean}
-import org.mockito.Mockito.{doReturn, mock, never, verify, withSettings, CALLS_REAL_METHODS}
+import java.nio.charset.StandardCharsets.UTF_8
+
+import org.mockito.Mockito.{doReturn, mock, withSettings, CALLS_REAL_METHODS}
+import org.scalatest.time.SpanSugar._
 
 import org.apache.kyuubi.{KyuubiException, KyuubiFunSuite}
 import org.apache.kyuubi.config.KyuubiConf
-import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_CLIENT_CLASS, HA_ZK_AUTH_DIGEST, HA_ZK_AUTH_TYPE}
+import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_CLIENT_CLASS, HA_ZK_AUTH_DIGEST, HA_ZK_AUTH_PRINCIPAL, HA_ZK_AUTH_TYPE}
 import org.apache.kyuubi.ha.client.AuthTypes
+import org.apache.kyuubi.ha.client.DiscoveryClientProvider
 import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
 import org.apache.kyuubi.ha.client.etcd.EtcdDiscoveryClient
 import org.apache.kyuubi.shaded.zookeeper.KeeperException
@@ -58,58 +61,95 @@ class GrpcEngineTokenSuite extends KyuubiFunSuite {
     tokens.foreach(token => assert(token.matches("[A-Za-z0-9_-]{43}")))
   }
 
-  test("the token of an engine is kept next to its engine space, not in it") {
-    assert(GrpcEngineToken.tokenPath("/kyuubi_1.14.0_USER_SPARK_SQL/alice/default") ===
-      "/kyuubi_1.14.0_USER_SPARK_SQL_token/alice/default")
-    intercept[IllegalArgumentException](GrpcEngineToken.tokenPath("/"))
+  // what the engine does with the conf it is launched with, which is no credentials at all
+  private def publishAsEngine(space: String, refId: String, token: String, readers: Seq[String]) = {
+    val engineConf = KyuubiConf(false).set(HA_ADDRESSES, zookeeper.getConnectString)
+    val discoveryClient = DiscoveryClientProvider.createDiscoveryClient(engineConf)
+    discoveryClient.createClient()
+    discoveryClient.createEphemeralNode(
+      GrpcEngineToken.tokenPath(space, refId),
+      token.getBytes(UTF_8),
+      readers)
+    discoveryClient
+  }
+
+  test("the token of an engine is kept next to its engine space, one node per launch") {
+    assert(GrpcEngineToken.tokenPath("/kyuubi_1.14.0_USER_SPARK_SQL/alice/default", "ref1") ===
+      "/kyuubi_1.14.0_USER_SPARK_SQL_token/alice/default/ref1")
+    // the space of a connection ends with its ref id already
+    assert(GrpcEngineToken.tokenPath("/kyuubi_1.14.0_CONNECTION_SPARK_SQL/alice/ref1", "ref1") ===
+      "/kyuubi_1.14.0_CONNECTION_SPARK_SQL_token/alice/ref1")
+    intercept[IllegalArgumentException](GrpcEngineToken.tokenPath("/", "ref1"))
   }
 
   test("a session can not choose the token of its engine or get the credentials of the servers") {
     val engineConf = serverConf.set(GrpcEngineToken.TOKEN_KEY, "chosen-by-the-user")
-    GrpcEngineToken.applyTo(engineConf, "generated")
+      .set(GrpcEngineToken.TOKEN_READERS_KEY, "digest:chosen:by-the-user")
+    GrpcEngineToken.applyTo(engineConf, "generated", Seq("digest:a:b", "sasl:c"))
     assert(engineConf.getOption(GrpcEngineToken.TOKEN_KEY).contains("generated"))
+    assert(engineConf.getOption(GrpcEngineToken.TOKEN_READERS_KEY).contains("digest:a:b,sasl:c"))
     assert(engineConf.get(HA_ZK_AUTH_DIGEST).isEmpty)
   }
 
-  test("a token is published, read by the servers and removed") {
+  test("the engine publishes its token, and only the servers read it") {
     val space = "/kyuubi_test_USER_SPARK_SQL/alice/default"
+    val engine =
+      publishAsEngine(space, "ref1", "token-of-alice", GrpcEngineToken.readers(serverConf))
+    try {
+      withDiscoveryClient(serverConf) { discoveryClient =>
+        assert(GrpcEngineToken.read(discoveryClient, space, "ref1") === "token-of-alice")
+        // another launch of the space has a token of its own, or none yet
+        intercept[KyuubiException](GrpcEngineToken.read(discoveryClient, space, "ref2"))
+      }
+      // the conf an engine is launched with, see applyTo, is no identity the node lets in
+      val engineConf = GrpcEngineToken.applyTo(serverConf, "x", Nil)
+        .set(HA_ZK_AUTH_TYPE, AuthTypes.NONE.toString)
+      withDiscoveryClient(engineConf) { discoveryClient =>
+        intercept[KeeperException.NoAuthException](
+          GrpcEngineToken.read(discoveryClient, space, "ref1"))
+      }
+      val otherServer = serverConf.set(HA_ZK_AUTH_DIGEST, "other:secret")
+      withDiscoveryClient(otherServer) { discoveryClient =>
+        intercept[KeeperException.NoAuthException](
+          GrpcEngineToken.read(discoveryClient, space, "ref1"))
+      }
+    } finally {
+      engine.closeClient()
+    }
+    // the token is gone with its engine
     withDiscoveryClient(serverConf) { discoveryClient =>
-      intercept[KyuubiException](GrpcEngineToken.read(discoveryClient, space))
-      GrpcEngineToken.publish(discoveryClient, space, "first")
-      assert(GrpcEngineToken.read(discoveryClient, space) === "first")
-      // a launch replaces the token of the engine that was there
-      GrpcEngineToken.publish(discoveryClient, space, "second")
-      assert(GrpcEngineToken.read(discoveryClient, space) === "second")
-      GrpcEngineToken.remove(discoveryClient, space)
-      intercept[KyuubiException](GrpcEngineToken.read(discoveryClient, space))
-      // nothing to remove is not an error
-      GrpcEngineToken.remove(discoveryClient, space)
+      eventually(timeout(10.seconds), interval(100.millis)) {
+        intercept[KyuubiException](GrpcEngineToken.read(discoveryClient, space, "ref1"))
+      }
     }
   }
 
-  test("an engine does not read its token without the credentials of the servers") {
-    val space = "/kyuubi_test_USER_SPARK_SQL/bob/default"
-    withDiscoveryClient(serverConf) { discoveryClient =>
-      GrpcEngineToken.publish(discoveryClient, space, "token-of-bob")
-    }
-    // the conf an engine is launched with, see applyTo
-    val engineConf = GrpcEngineToken.applyTo(serverConf, "x")
-      .set(HA_ZK_AUTH_TYPE, AuthTypes.NONE.toString)
-    withDiscoveryClient(engineConf) { discoveryClient =>
-      intercept[KeeperException.NoAuthException](GrpcEngineToken.read(discoveryClient, space))
-    }
+  test("the readers are the identity the servers authenticate with") {
+    assert(GrpcEngineToken.readers(serverConf).size === 1)
+    assert(GrpcEngineToken.readers(serverConf).head.startsWith("digest:server:"))
+    assert(!GrpcEngineToken.readers(serverConf).head.contains("secret"))
+    assert(GrpcEngineToken.readers(serverConf.set(HA_ZK_AUTH_TYPE, AuthTypes.NONE.toString))
+      .isEmpty)
+    assert(GrpcEngineToken.readers(serverConf
+      .set(HA_ZK_AUTH_TYPE, AuthTypes.KERBEROS.toString)
+      .set(HA_ZK_AUTH_PRINCIPAL.key, "kyuubi/server.example.com@EXAMPLE.COM")) ===
+      Seq("sasl:kyuubi/server.example.com@EXAMPLE.COM"))
+    assert(GrpcEngineToken.readers(serverConf
+      .set(HA_CLIENT_CLASS, "org.apache.kyuubi.ha.client.etcd.EtcdDiscoveryClient")).isEmpty)
   }
 
   test("the tokens of an unauthenticated ZooKeeper are kept, open, and the server starts") {
     val openConf = serverConf.set(HA_ZK_AUTH_TYPE, AuthTypes.NONE.toString)
       .unset(HA_ZK_AUTH_DIGEST)
     GrpcEngineToken.validateStore(openConf)
-    // a space of its own: the parents of the tokens of other tests are restricted to the servers
     val space = "/kyuubi_open_USER_SPARK_SQL/carol/default"
-    withDiscoveryClient(openConf) { discoveryClient =>
-      GrpcEngineToken.publish(discoveryClient, space, "token-of-carol")
-      assert(GrpcEngineToken.read(discoveryClient, space) === "token-of-carol")
-      GrpcEngineToken.remove(discoveryClient, space)
+    val engine = publishAsEngine(space, "ref1", "token-of-carol", GrpcEngineToken.readers(openConf))
+    try {
+      withDiscoveryClient(openConf) { discoveryClient =>
+        assert(GrpcEngineToken.read(discoveryClient, space, "ref1") === "token-of-carol")
+      }
+    } finally {
+      engine.closeClient()
     }
   }
 
@@ -150,16 +190,9 @@ class GrpcEngineTokenSuite extends KyuubiFunSuite {
     etcd
   }
 
-  test("a token is the key of its engine space, not a key that starts with it") {
+  test("a token is the key of its launch, not a key that starts with it") {
     val space = "/kyuubi_test_USER_SPARK_SQL/alice/default"
-    val etcd = etcdWhereOnlyAKeyWithThePathAsPrefixExists(GrpcEngineToken.tokenPath(space))
-    intercept[KyuubiException](GrpcEngineToken.read(etcd, space))
-  }
-
-  test("removing a token does not touch what it is only the prefix of") {
-    val space = "/kyuubi_test_USER_SPARK_SQL/alice/default"
-    val etcd = etcdWhereOnlyAKeyWithThePathAsPrefixExists(GrpcEngineToken.tokenPath(space))
-    GrpcEngineToken.remove(etcd, space)
-    verify(etcd, never()).delete(any[String](), anyBoolean())
+    val etcd = etcdWhereOnlyAKeyWithThePathAsPrefixExists(GrpcEngineToken.tokenPath(space, "ref1"))
+    intercept[KyuubiException](GrpcEngineToken.read(etcd, space, "ref1"))
   }
 }

@@ -17,11 +17,16 @@
 
 package org.apache.kyuubi.engine.spark
 
+import java.nio.charset.StandardCharsets.UTF_8
+
 import scala.util.control.NonFatal
 
 import org.apache.spark.SparkConf
 
 import org.apache.kyuubi.{KyuubiException, Logging}
+import org.apache.kyuubi.config.KyuubiConf
+import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ENGINE_REF_ID, HA_NAMESPACE}
+import org.apache.kyuubi.ha.client.DiscoveryPaths
 import org.apache.kyuubi.util.JavaUtils
 import org.apache.kyuubi.util.reflect.{DynFields, ReflectUtils}
 
@@ -39,6 +44,9 @@ object SparkConnectSetup extends Logging {
   final val BINDING_PORT_KEY = "spark.connect.grpc.binding.port"
   final val AUTHENTICATE_TOKEN_KEY = "spark.connect.authenticate.token"
   final val AUTHENTICATE_TOKEN_ENV = "SPARK_CONNECT_AUTHENTICATE_TOKEN"
+  // Who may read the token node, the identities of the servers, set by the server that launches
+  // the engine. Mirrors GrpcEngineToken of the server, which the engine does not depend on.
+  final val TOKEN_READERS_KEY = "spark.kyuubi.grpc.token.readers"
 
   final val CONNECT_PLUGIN_CLASS = "org.apache.spark.sql.connect.SparkConnectPlugin"
   final val CONNECT_SERVICE_CLASS = "org.apache.spark.sql.connect.service.SparkConnectService$"
@@ -118,6 +126,32 @@ object SparkConnectSetup extends Logging {
       warn(s"This Spark can not authenticate Spark Connect calls, so $AUTHENTICATE_TOKEN_KEY " +
         "is ignored and anyone who can reach the port of the engine can use it. Allow only " +
         "the Kyuubi servers to reach it.")
+    }
+  }
+
+  /**
+   * Publishes the token of this engine for the servers that did not launch it, in an ephemeral
+   * node, so it is gone with the engine however that ends. It has to be there before the engine
+   * registers itself, as a server that finds the engine looks for it. Only the readers the
+   * launching server named can read it, the nodes of the discovery are readable by anyone.
+   * An engine that was not launched by a Kyuubi server has no ref id to publish under, nor a
+   * server to publish for.
+   */
+  def publishEngineToken(
+      createEphemeralNode: (String, Array[Byte], Seq[String]) => Unit,
+      kyuubiConf: KyuubiConf,
+      sparkConf: SparkConf,
+      env: Map[String, String] = sys.env): Unit = {
+    val token = sparkConf.getOption(AUTHENTICATE_TOKEN_KEY).orElse(env.get(AUTHENTICATE_TOKEN_ENV))
+    (kyuubiConf.get(HA_ENGINE_REF_ID), token.filter(_.nonEmpty)) match {
+      case (Some(engineRefId), Some(t)) =>
+        val readers = sparkConf.getOption(TOKEN_READERS_KEY).toSeq
+          .flatMap(_.split(",")).map(_.trim).filter(_.nonEmpty)
+        val path = DiscoveryPaths.engineTokenPath(kyuubiConf.get(HA_NAMESPACE), engineRefId)
+        createEphemeralNode(path, t.getBytes(UTF_8), readers)
+        info(s"Published the token of the engine at $path")
+      case _ =>
+        info("The engine has no ref id or token, so its token is not published")
     }
   }
 

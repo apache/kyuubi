@@ -30,7 +30,7 @@ import org.apache.hadoop.util.StringUtils
 import org.apache.logging.log4j.core.LogEvent
 import org.scalatest.time.SpanSugar._
 
-import org.apache.kyuubi.{KerberizedTestHelper, KYUUBI_VERSION}
+import org.apache.kyuubi.{KerberizedTestHelper, KYUUBI_VERSION, KyuubiException}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.ha.HighAvailabilityConf._
 import org.apache.kyuubi.ha.client._
@@ -128,33 +128,45 @@ abstract class ZookeeperDiscoveryClientSuite extends DiscoveryClientTests
     finally client.close()
   }
 
-  test("a protected node is only readable by the identity that created it") {
-    val serverConf = conf.clone
-      .set(HA_ZK_AUTH_TYPE, AuthTypes.DIGEST.toString)
-      .set(HA_ZK_AUTH_DIGEST, "server:secret")
-    withDiscoveryClient(serverConf) { discoveryClient =>
-      val path = "/kyuubi-protected-node/user/default"
-      discoveryClient.createProtectedNode(path, "first".getBytes("UTF-8"))
-      assert(new String(discoveryClient.getData(path), "UTF-8") === "first")
-      assert(new String(readWithDigest(path, Some("server:secret")), "UTF-8") === "first")
+  private def digestOf(credentials: String): String = {
+    val hash =
+      java.security.MessageDigest.getInstance("SHA-1").digest(credentials.getBytes("UTF-8"))
+    credentials.takeWhile(_ != ':') + ":" + java.util.Base64.getEncoder.encodeToString(hash)
+  }
 
-      // anyone else is refused, which is what keeps an engine from reading its own token
+  test("an ephemeral node is only readable by its readers and is gone with its client") {
+    val path = "/kyuubi-ephemeral-node/user/default/ref"
+    val client = DiscoveryClientProvider.createDiscoveryClient(conf)
+    client.createClient()
+    try {
+      // made by a client with no identity, which is what an engine is
+      client.createEphemeralNode(
+        path,
+        "first".getBytes("UTF-8"),
+        Seq("digest:" + digestOf("server:secret")))
+      assert(new String(readWithDigest(path, Some("server:secret")), "UTF-8") === "first")
       intercept[KeeperException.NoAuthException](readWithDigest(path, None))
       intercept[KeeperException.NoAuthException](readWithDigest(path, Some("engine:other")))
-
-      discoveryClient.createProtectedNode(path, "second".getBytes("UTF-8"))
-      assert(new String(discoveryClient.getData(path), "UTF-8") === "second")
+    } finally {
+      client.closeClient()
+    }
+    eventually(timeout(10.seconds), interval(100.millis)) {
+      intercept[KeeperException.NoNodeException](readWithDigest(path, Some("server:secret")))
     }
   }
 
-  test("a protected node is as open as the rest of a ZooKeeper that is not authenticated") {
-    // without an identity there is nothing to restrict the node to, ZooKeeper refuses such an ACL
+  test("an ephemeral node without readers is as open as the rest of the discovery") {
     withDiscoveryClient(conf) { discoveryClient =>
-      val path = "/kyuubi-protected-anonymous/user/default"
-      discoveryClient.createProtectedNode(path, "first".getBytes("UTF-8"))
+      val path = "/kyuubi-ephemeral-open/user/default/ref"
+      discoveryClient.createEphemeralNode(path, "first".getBytes("UTF-8"), Nil)
       assert(new String(readWithDigest(path, None), "UTF-8") === "first")
-      discoveryClient.createProtectedNode(path, "second".getBytes("UTF-8"))
-      assert(new String(discoveryClient.getData(path), "UTF-8") === "second")
+    }
+  }
+
+  test("a reader is a scheme and an id") {
+    withDiscoveryClient(conf) { discoveryClient =>
+      intercept[KyuubiException](
+        discoveryClient.createEphemeralNode("/kyuubi-ephemeral-bad/ref", Array.empty, Seq("nope")))
     }
   }
 
