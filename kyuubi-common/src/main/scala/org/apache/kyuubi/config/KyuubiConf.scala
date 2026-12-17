@@ -2771,10 +2771,10 @@ object KyuubiConf {
     buildConf("kyuubi.engine.share.level.allow.list")
       .doc(s"A comma-separated list of `${ENGINE_SHARE_LEVEL.key}` values that sessions are" +
         " allowed to use. A session using a share level not in the list is rejected on opening." +
-        " Empty means all share levels are allowed. It takes effect from the server configuration," +
-        " user defaults included, and cannot be overridden by session or query configurations." +
-        " The server fails to start if the share level of the server configuration or of any user" +
-        " defaults is not in the list.")
+        " Empty means all share levels are allowed. It takes effect from the server" +
+        " configuration, user defaults included, and cannot be overridden by session or" +
+        " query configurations. The server fails to start if the share level of the server" +
+        " configuration or of any user defaults is not in the list.")
       .version("1.14.0")
       .audience(SERVER)
       .immutable
@@ -2810,10 +2810,10 @@ object KyuubiConf {
     buildConf("kyuubi.engine.type.allow.list")
       .doc(s"A comma-separated list of `${ENGINE_TYPE.key}` values that sessions are allowed" +
         " to use. A session using an engine type not in the list is rejected on opening." +
-        " Empty means all engine types are allowed. It takes effect from the server configuration," +
-        " user defaults included, and cannot be overridden by session or query configurations." +
-        " The server fails to start if the engine type of the server configuration or of any user" +
-        " defaults is not in the list.")
+        " Empty means all engine types are allowed. It takes effect from the server" +
+        " configuration, user defaults included, and cannot be overridden by session or" +
+        " query configurations. The server fails to start if the engine type of the server" +
+        " configuration or of any user defaults is not in the list.")
       .version("1.14.0")
       .audience(SERVER)
       .immutable
