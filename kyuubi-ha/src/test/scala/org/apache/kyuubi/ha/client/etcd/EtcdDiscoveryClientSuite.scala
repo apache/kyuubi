@@ -110,4 +110,27 @@ class EtcdDiscoveryClientSuite extends DiscoveryClientTests {
       assert(!discoveryClient.pathExists(path))
     }
   }
+
+  test("etcd test: prefix queries do not match sibling paths") {
+    withDiscoveryClient(conf) { discoveryClient =>
+      // "al" is a raw prefix of the sibling "alice", and "default" has a
+      // nested key below it; neither may leak into the results for "al".
+      discoveryClient.create("/kyuubi_test/al/default", "PERSISTENT")
+      discoveryClient.create("/kyuubi_test/al/default/serverUri=host:1", "PERSISTENT")
+      discoveryClient.create("/kyuubi_test/al/lock", "PERSISTENT")
+      discoveryClient.create("/kyuubi_test/alice/default", "PERSISTENT")
+      try {
+        assert(discoveryClient.getChildren("/kyuubi_test/al") === List("default"))
+        assert(!discoveryClient.pathNonExists("/kyuubi_test/al"))
+        assert(discoveryClient.pathNonExists("/kyuubi_test/ali"))
+
+        // Recursive delete removes "al" and its children only.
+        discoveryClient.delete("/kyuubi_test/al", deleteChildren = true)
+        assert(discoveryClient.pathNonExists("/kyuubi_test/al"))
+        assert(discoveryClient.pathExists("/kyuubi_test/alice/default"))
+      } finally {
+        discoveryClient.delete("/kyuubi_test", deleteChildren = true)
+      }
+    }
+  }
 }
