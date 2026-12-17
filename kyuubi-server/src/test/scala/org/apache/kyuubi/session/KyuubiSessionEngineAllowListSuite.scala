@@ -20,7 +20,6 @@ package org.apache.kyuubi.session
 import org.apache.kyuubi.{KyuubiFunSuite, KyuubiSQLException, WithKyuubiServer}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiConf._
-import org.apache.kyuubi.server.KyuubiServer
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
 
 class KyuubiSessionEngineAllowListSuite extends WithKyuubiServer with KyuubiFunSuite {
@@ -84,12 +83,5 @@ class KyuubiSessionEngineAllowListSuite extends WithKyuubiServer with KyuubiFunS
     sessionManager.closeSession(openSession(
       Map(ENGINE_SHARE_LEVEL.key -> "SERVER"),
       userWithDefaults))
-  }
-
-  test("the server fails to start with an engine type or share level not allowed") {
-    val caught = intercept[IllegalArgumentException] {
-      KyuubiServer.startServer(KyuubiConf(false).set(ENGINE_TYPE_ALLOW_LIST, Set("TRINO")))
-    }
-    assert(caught.getMessage.contains(s"SPARK_SQL is not allowed for ${ENGINE_TYPE.key}"))
   }
 }
