@@ -44,6 +44,7 @@ object KyuubiServer extends Logging {
 
   def startServer(conf: KyuubiConf): KyuubiServer = {
     conf.validateServerVirtualThreadConfigs()
+    conf.validateEngineAllowLists()
     hadoopConf = KyuubiHadoopUtils.newHadoopConf(conf)
     var embeddedZkServer: Option[EmbeddedZookeeper] = None
     if (!ServiceDiscovery.supportServiceDiscovery(conf)) {

@@ -408,6 +408,41 @@ class KyuubiConfSuite extends KyuubiFunSuite {
     conf.validateServerVirtualThreadConfigs()
   }
 
+  test("validate engine allow lists") {
+    KyuubiConf(false).validateEngineAllowLists()
+
+    val conf = KyuubiConf(false)
+      .set(ENGINE_TYPE, "TRINO")
+      .set(ENGINE_TYPE_ALLOW_LIST, Set("TRINO"))
+      .set(ENGINE_SHARE_LEVEL_ALLOW_LIST, Set("USER"))
+    conf.validateEngineAllowLists()
+
+    def validationError(invalidConf: KyuubiConf): String =
+      intercept[IllegalArgumentException](invalidConf.validateEngineAllowLists()).getMessage
+
+    assert(validationError(conf.clone.set(ENGINE_SHARE_LEVEL, "server")).endsWith(
+      s"SERVER is not allowed for ${ENGINE_SHARE_LEVEL.key} according to the server-side" +
+        s" ${ENGINE_SHARE_LEVEL_ALLOW_LIST.key}, allowed values: USER"))
+
+    // user defaults widening the allow list
+    conf.clone
+      .set(s"___bob___.${ENGINE_TYPE.key}", "spark_sql")
+      .set(s"___bob___.${ENGINE_TYPE_ALLOW_LIST.key}", "TRINO,SPARK_SQL")
+      .validateEngineAllowLists()
+
+    // user defaults narrowing the allow list, of a user name ending with "_"
+    assert(validationError(
+      conf.clone.set(s"___bob____.${ENGINE_TYPE_ALLOW_LIST.key}", "JDBC")).endsWith(
+      s"TRINO is not allowed for ${ENGINE_TYPE.key} according to the server-side" +
+        s" ${ENGINE_TYPE_ALLOW_LIST.key}, allowed values: JDBC (user defaults of bob_)"))
+
+    // a violation of the server defaults is not repeated for users inheriting it
+    assert(validationError(
+      conf.clone.set(ENGINE_TYPE, "JDBC").set("___bob___.spark.master", "yarn")).endsWith(
+      s"JDBC is not allowed for ${ENGINE_TYPE.key} according to the server-side" +
+        s" ${ENGINE_TYPE_ALLOW_LIST.key}, allowed values: TRINO"))
+  }
+
   test("getEngineConf passes through reserved keys") {
     val kyuubiConf = KyuubiConf(false)
     kyuubiConf.set(KyuubiReservedKeys.KYUUBI_SERVER_IP_KEY, "10.0.0.1")
