@@ -73,6 +73,8 @@ class KyuubiSessionImpl(
     case (key, value) => sessionConf.set(key, value)
   }
 
+  private[kyuubi] val closeOnDisconnect: Boolean = sessionConf.get(SESSION_CLOSE_ON_DISCONNECT)
+
   private lazy val engineCredentials = renewEngineCredentials()
 
   lazy val engine: EngineRef = new EngineRef(
@@ -146,7 +148,8 @@ class KyuubiSessionImpl(
     handleSessionException {
       withDiscoveryClient(sessionConf) { discoveryClient =>
         var openEngineSessionConf =
-          optimizedConf ++ Map(KYUUBI_SESSION_HANDLE_KEY -> handle.identifier.toString)
+          (optimizedConf - SESSION_CLOSE_ON_DISCONNECT.key) ++
+            Map(KYUUBI_SESSION_HANDLE_KEY -> handle.identifier.toString)
         if (engineCredentials.nonEmpty) {
           sessionConf.set(KYUUBI_ENGINE_CREDENTIALS_KEY, engineCredentials)
           openEngineSessionConf =
