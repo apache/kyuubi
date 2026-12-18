@@ -114,7 +114,7 @@ archives until they fit within `2GB`. The cap excludes the active file. The per-
 (`max="10"`) can remove newer archives sooner.
 
 Set `*MaxAge` and `*MaxTotalSize` in `conf/log4j2.xml` to adjust retention per appender. If you
-change an archive filename prefix or suffix, update its `IfFileName` glob as well.
+change the archive naming pattern, update the corresponding `IfFileName` regex to match.
 
 #### Custom Log4j2 Settings
 

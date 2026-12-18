@@ -48,7 +48,7 @@
             </Policies>
             <DefaultRolloverStrategy max="10">
                 <Delete basePath="${sys:logDir}" maxDepth="1">
-                    <IfFileName glob="rest-audit-*.log">
+                    <IfFileName regex="rest-audit-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+[.]log">
                         <IfAny>
                             <IfLastModified age="${sys:restAuditMaxAge}"/>
                             <IfAccumulatedFileSize exceeds="${sys:restAuditMaxTotalSize}"/>
@@ -66,7 +66,7 @@
             </Policies>
             <DefaultRolloverStrategy max="10">
                 <Delete basePath="${sys:logDir}" maxDepth="1">
-                    <IfFileName glob="k8s-audit-*.log">
+                    <IfFileName regex="k8s-audit-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+[.]log">
                         <IfAny>
                             <IfLastModified age="${sys:k8sAuditMaxAge}"/>
                             <IfAccumulatedFileSize exceeds="${sys:k8sAuditMaxTotalSize}"/>
@@ -84,7 +84,7 @@
             </Policies>
             <DefaultRolloverStrategy max="10">
                 <Delete basePath="${sys:logDir}" maxDepth="1">
-                    <IfFileName glob="operation-audit-*.log">
+                    <IfFileName regex="operation-audit-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+[.]log">
                         <IfAny>
                             <IfLastModified age="${sys:opAuditMaxAge}"/>
                             <IfAccumulatedFileSize exceeds="${sys:opAuditMaxTotalSize}"/>

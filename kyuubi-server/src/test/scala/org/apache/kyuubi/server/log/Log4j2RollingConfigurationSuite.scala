@@ -75,6 +75,22 @@ class Log4j2RollingConfigurationSuite extends KyuubiFunSuite {
       assertMessagesAfterRoll(dir, audit, oversizeMessage, nextMessage)
     }
 
+    test(s"${audit.appender}: cleanup ignores backups with the same prefix") {
+      val dir = Utils.createTempDir().toFile
+      val now = System.currentTimeMillis()
+      val expiredBackup = new File(dir, s"${audit.prefix}-backup.log")
+      assert(expiredBackup.createNewFile())
+      assert(expiredBackup.setLastModified(now - TimeUnit.DAYS.toMillis(10)))
+      val largeBackup = new File(dir, s"${audit.prefix}-2026-01-01-backup.log")
+      Files.write(largeBackup.toPath, new Array[Byte](4096))
+      val archive = createArchive(dir, audit, "2026-01-01", 1024, now - 10000)
+
+      rollBySize(dir, audit)
+      assert(expiredBackup.exists())
+      assert(largeBackup.exists())
+      assert(archive.exists(), "A backup must not count toward the archive size cap")
+    }
+
     test(s"${audit.appender}: the size cap evicts the oldest archives across dates") {
       val dir = Utils.createTempDir().toFile
       val now = System.currentTimeMillis()
