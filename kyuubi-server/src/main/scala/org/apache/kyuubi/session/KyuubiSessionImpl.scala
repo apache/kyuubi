@@ -116,6 +116,13 @@ class KyuubiSessionImpl(
       sessionManager.getConf)
   }
 
+  private def checkEngineAllowList(): Unit = {
+    val violations = sessionConf.engineAllowListViolations()
+    if (violations.nonEmpty) {
+      throw KyuubiSQLException(violations.mkString("; "))
+    }
+  }
+
   @volatile private var _client: KyuubiSyncThriftClient = _
   def client: KyuubiSyncThriftClient = _client
 
@@ -125,6 +132,8 @@ class KyuubiSessionImpl(
 
   override def open(): Unit = handleSessionException {
     traceMetricsOnOpen()
+
+    checkEngineAllowList()
 
     checkSessionAccessPathURIs()
 
