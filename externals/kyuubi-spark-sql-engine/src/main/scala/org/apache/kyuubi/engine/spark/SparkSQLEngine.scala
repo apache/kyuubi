@@ -42,7 +42,7 @@ import org.apache.kyuubi.engine.spark.events.{EngineEvent, EngineEventsStore, Sp
 import org.apache.kyuubi.engine.spark.session.{SparkSessionImpl, SparkSQLSessionManager}
 import org.apache.kyuubi.events.EventBus
 import org.apache.kyuubi.ha.HighAvailabilityConf._
-import org.apache.kyuubi.ha.client.RetryPolicies
+import org.apache.kyuubi.ha.client.{DiscoveryClient, DiscoveryClientProvider, EngineLoad, RetryPolicies}
 import org.apache.kyuubi.service.Serverable
 import org.apache.kyuubi.session.SessionHandle
 import org.apache.kyuubi.util.{JavaUtils, SignalRegister, ThreadUtils, UuidUtils}
@@ -58,6 +58,8 @@ case class SparkSQLEngine(spark: SparkSession) extends Serverable("SparkSQLEngin
 
   @volatile private var lifetimeTerminatingChecker: Option[ScheduledExecutorService] = None
   @volatile private var stopEngineExec: Option[ThreadPoolExecutor] = None
+  @volatile private var poolLoadReporter: Option[(ScheduledExecutorService, DiscoveryClient)] =
+    None
   private lazy val engineSavePath =
     backendService.sessionManager.asInstanceOf[SparkSQLSessionManager].getEngineResultSavePath()
 
@@ -90,6 +92,11 @@ case class SparkSQLEngine(spark: SparkSession) extends Serverable("SparkSQLEngin
       startFastFailChecker(maxInitTimeout)
     }
 
+    if (conf.get(ENGINE_POOL_SELECT_POLICY) == "ADAPTIVE" &&
+      conf.get(ENGINE_SHARE_LEVEL) != ShareLevel.CONNECTION.toString) {
+      startPoolLoadReporter()
+    }
+
     if (backendService.sessionManager.getConf.get(OPERATION_RESULT_SAVE_TO_FILE)) {
       val fs = engineSavePath.getFileSystem(spark.sparkContext.hadoopConfiguration)
       fs.mkdirs(engineSavePath)
@@ -110,6 +117,14 @@ case class SparkSQLEngine(spark: SparkSession) extends Serverable("SparkSQLEngin
         exec,
         Duration(60, TimeUnit.SECONDS))
     })
+    poolLoadReporter.foreach { case (reporter, client) =>
+      ThreadUtils.shutdown(reporter, Duration(10, TimeUnit.SECONDS))
+      Utils.tryLogNonFatalError {
+        val loadPath = EngineLoad.path(conf.get(HA_NAMESPACE))
+        if (client.pathExists(loadPath)) client.delete(loadPath)
+      }
+      Utils.tryLogNonFatalError(client.closeClient())
+    }
     try {
       val fs = engineSavePath.getFileSystem(spark.sparkContext.hadoopConfiguration)
       if (fs.exists(engineSavePath)) {
@@ -156,6 +171,32 @@ case class SparkSQLEngine(spark: SparkSession) extends Serverable("SparkSQLEngin
         }
       }
     }
+  }
+
+  /**
+   * Reports this engine's open sessions and active tasks for the ADAPTIVE engine pool select
+   * policy. Servers ignore the report once the engine is no longer registered.
+   */
+  private[kyuubi] def startPoolLoadReporter(): Unit = {
+    val loadPath = EngineLoad.path(conf.get(HA_NAMESPACE))
+    val interval = conf.get(ENGINE_POOL_ADAPTIVE_REPORT_INTERVAL)
+    val statusTracker = spark.sparkContext.statusTracker
+    val client = DiscoveryClientProvider.createDiscoveryClient(conf)
+    client.createClient()
+    val report: Runnable = () =>
+      if (!shutdown.get) {
+        Utils.tryLogNonFatalError {
+          val activeTasks = statusTracker.getActiveStageIds()
+            .flatMap(statusTracker.getStageInfo(_).map(_.numActiveTasks)).sum
+          val sessions = backendService.sessionManager.getActiveUserSessionCount
+          val load = EngineLoad(sessions, activeTasks)
+          if (client.pathNonExists(loadPath)) client.create(loadPath, "PERSISTENT")
+          client.setData(loadPath, load.encode)
+        }
+      }
+    val reporter = ThreadUtils.newDaemonSingleThreadScheduledExecutor("spark-engine-pool-load")
+    reporter.scheduleWithFixedDelay(report, 0, interval, TimeUnit.MILLISECONDS)
+    poolLoadReporter = Some((reporter, client))
   }
 
   override protected def stopServer(): Unit = {
