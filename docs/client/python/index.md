@@ -22,5 +22,6 @@
 
 pyhive
 jaydebeapi
+spark_connect
 ```
 
