@@ -103,18 +103,18 @@ Use remote metastore database or server mode depends on the server-side configur
 
 ### Remote Metastore Database
 
-|                 Name                  |                                        Value                                         |                 Meaning                  |
-|---------------------------------------|--------------------------------------------------------------------------------------|------------------------------------------|
-| javax.jdo.option.ConnectionURL        | jdbc:mysql://&lt;hostname&gt;/&lt;databaseName&gt;?<br>createDatabaseIfNotExist=true | metadata is stored in a MySQL server     |
-| javax.jdo.option.ConnectionDriverName | com.mysql.jdbc.Driver                                                                | MySQL JDBC driver class                  |
-| javax.jdo.option.ConnectionUserName   | &lt;username&gt;                                                                     | user name for connecting to MySQL server |
-| javax.jdo.option.ConnectionPassword   | &lt;password&gt;                                                                     | password for connecting to MySQL server  |
+|                 Name                  |                                 Value                                  |                 Meaning                  |
+|---------------------------------------|------------------------------------------------------------------------|------------------------------------------|
+| javax.jdo.option.ConnectionURL        | `jdbc:mysql://<hostname>/<databaseName>?createDatabaseIfNotExist=true` | metadata is stored in a MySQL server     |
+| javax.jdo.option.ConnectionDriverName | `com.mysql.jdbc.Driver`                                                | MySQL JDBC driver class                  |
+| javax.jdo.option.ConnectionUserName   | `<username>`                                                           | user name for connecting to MySQL server |
+| javax.jdo.option.ConnectionPassword   | `<password>`                                                           | password for connecting to MySQL server  |
 
 ### Remote Metastore Server
 
-|        Name         |                                  Value                                  |                                                         Meaning                                                          |
-|---------------------|-------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------|
-| hive.metastore.uris | thrift://&lt;host&gt;:&lt;port&gt;,thrift://&lt;host1&gt;:&lt;port1&gt; | <div style='width: 200pt;word-wrap: break-word;white-space: normal'>host and port for the Thrift metastore server.</div> |
+|        Name         |                        Value                         |                    Meaning                     |
+|---------------------|------------------------------------------------------|------------------------------------------------|
+| hive.metastore.uris | `thrift://<host>:<port>`, `thrift://<host1>:<port1>` | host and port for the Thrift metastore server. |
 
 ## Activate Configurations
 
