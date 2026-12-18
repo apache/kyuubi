@@ -317,15 +317,28 @@ class IcebergCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite 
   test("CALL rollback_to_snapshot") {
     val tableName = "table_rollback_to_snapshot"
     val table = s"$catalogV2.$namespace1.$tableName"
-    withCleanTmpResources(Seq((table, "table"))) {
+    val quotedTable = s"`$catalogV2`.`$namespace1`.`$tableName`"
+    val dottedTableName = "table.rollback_to_snapshot"
+    val dottedTable = s"$catalogV2.$namespace1.`$dottedTableName`"
+    withCleanTmpResources(Seq((table, "table"), (dottedTable, "table"))) {
       prepareExampleIcebergTable(table, 2)
       val targetSnapshotId = getFirstSnapshot(table).getAs[Long]("snapshot_id")
-      val callRollbackToSnapshot =
-        s"CALL $catalogV2.system.rollback_to_snapshot (table => '$table', snapshot_id => $targetSnapshotId)"
+      Seq(table, quotedTable).foreach { tableArg =>
+        val callRollbackToSnapshot = s"CALL $catalogV2.system.rollback_to_snapshot " +
+          s"(table => '$tableArg', snapshot_id => $targetSnapshotId)"
 
-      interceptEndsWith[AccessControlException](doAs(someone, sql(callRollbackToSnapshot)))(
-        s"does not have [alter] privilege on [$namespace1/$tableName]")
-      doAs(admin, sql(callRollbackToSnapshot))
+        interceptEndsWith[AccessControlException](doAs(someone, sql(callRollbackToSnapshot)))(
+          s"does not have [alter] privilege on [$namespace1/$tableName]")
+        doAs(bob, sql(callRollbackToSnapshot))
+      }
+
+      prepareExampleIcebergTable(dottedTable, 2)
+      val dottedSnapshotId = getFirstSnapshot(dottedTable).getAs[Long]("snapshot_id")
+      val callDottedRollback = s"CALL $catalogV2.system.rollback_to_snapshot " +
+        s"(table => '$dottedTable', snapshot_id => $dottedSnapshotId)"
+      interceptEndsWith[AccessControlException](doAs(someone, sql(callDottedRollback)))(
+        s"does not have [alter] privilege on [$namespace1/$dottedTableName]")
+      doAs(bob, sql(callDottedRollback))
     }
   }
 
