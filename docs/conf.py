@@ -22,19 +22,8 @@
 # list see the documentation:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
-# -- Path setup --------------------------------------------------------------
-
-# If extensions (or modules to document with autodoc) are in another directory,
-# add these directories to sys.path here. If the directory is relative to the
-# documentation root, use os.path.abspath to make it absolute, like shown here.
-#
-
-import os
-import sys
 import subprocess
 import datetime
-
-sys.path.insert(0, os.path.abspath("."))
 
 source_suffix = {".md": "markdown"}
 
@@ -73,11 +62,6 @@ myst_substitutions = {
 
 myst_heading_anchors = 5
 
-master_doc = "index"
-
-# Add any paths that contain templates here, relative to this directory.
-templates_path = ["_templates"]
-
 # List of patterns, relative to source directory, that match files and
 # directories to ignore when looking for source files.
 # This pattern also affects html_static_path and html_extra_path.
@@ -108,12 +92,8 @@ html_logo = "imgs/logo.png"
 html_favicon = "imgs/logo_red_short.png"
 html_title = "Apache Kyuubi"
 
-pygments_style = "sphinx"
-
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ["_static"]
 html_css_files = ["css/custom.css"]
-
-github_doc_root = "https://github.com/apache/kyuubi/tree/master/docs/"
