@@ -1,5 +1,3 @@
-#!/usr/bin/env python3
-#
 # Licensed to the Apache Software Foundation (ASF) under one or more
 # contributor license agreements.  See the NOTICE file distributed with
 # this work for additional information regarding copyright ownership.
@@ -22,24 +20,30 @@
 # list see the documentation:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
-import subprocess
-import datetime
+from pathlib import Path
+from xml.etree import ElementTree
 
 source_suffix = {".md": "markdown"}
+
+
+def get_project_version() -> str:
+    pom = ElementTree.parse(Path(__file__).resolve().parent.parent / "pom.xml")
+    project_version = pom.findtext("{*}version", default="").strip()
+    if not project_version:
+        raise ValueError("Project version not found!")
+    return project_version
 
 # -- Project information -----------------------------------------------------
 
 project = "Kyuubi"
 
-year = datetime.datetime.now().strftime("%Y")
-
-copyright = year + " The Apache Software Foundation, Licensed under the Apache License, Version 2.0"
+copyright = "%Y The Apache Software Foundation, Licensed under the Apache License, Version 2.0"
 
 
 author = "Apache Kyuubi Community"
 
 # The full version, including alpha/beta/rc tags
-release = subprocess.getoutput("grep 'kyuubi-parent' -C1 ../pom.xml | grep '<version>' | awk -F '[<>]' '{print $3}'")
+release = get_project_version()
 
 
 # -- General configuration ---------------------------------------------------
@@ -84,7 +88,7 @@ html_theme_options = {
     "home_page_in_toc": False,
     "show_navbar_depth": 1,
     "show_toc_level": 2,
-    "announcement": "&#129418; Welcome to Kyuubi’s online documentation &#x2728;, v" + release,
+    "announcement": f"&#129418; Welcome to Kyuubi’s online documentation &#x2728;, v{release}",
     "toc_title": "",
 }
 
