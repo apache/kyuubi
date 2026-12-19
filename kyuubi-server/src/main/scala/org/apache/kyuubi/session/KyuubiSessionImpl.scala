@@ -73,6 +73,10 @@ class KyuubiSessionImpl(
     case (key, value) => sessionConf.set(key, value)
   }
 
+  // Checked before launchEngineOp is created: the operation is registered on creation, but the
+  // session only closes it once it has run, so a session rejected in open() would leave it behind.
+  checkEngineAllowList()
+
   private lazy val engineCredentials = renewEngineCredentials()
 
   lazy val engine: EngineRef = new EngineRef(
@@ -132,8 +136,6 @@ class KyuubiSessionImpl(
 
   override def open(): Unit = handleSessionException {
     traceMetricsOnOpen()
-
-    checkEngineAllowList()
 
     checkSessionAccessPathURIs()
 

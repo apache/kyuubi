@@ -55,9 +55,11 @@ class KyuubiSessionEngineAllowListSuite extends WithKyuubiServer with KyuubiFunS
       expectedMessage: String,
       user: String = "user_a"): Unit = {
     val openSessionCount = sessionManager.allSessions().size
+    val operationCount = sessionManager.operationManager.getOperationCount
     val caught = intercept[KyuubiSQLException](openSession(sessionConf, user))
     assert(caught.getMessage.contains(expectedMessage))
     assert(sessionManager.allSessions().size === openSessionCount)
+    assert(sessionManager.operationManager.getOperationCount === operationCount)
   }
 
   test("open a session with an allowed engine type and share level") {
