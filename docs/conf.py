@@ -17,8 +17,6 @@
 from pathlib import Path
 from xml.etree import ElementTree
 
-source_suffix = {".md": "markdown"}
-
 
 def get_project_version() -> str:
     pom = ElementTree.parse(Path(__file__).resolve().parent.parent / "pom.xml")
@@ -27,62 +25,58 @@ def get_project_version() -> str:
         raise ValueError("Project version not found!")
     return project_version
 
+
 # -- Project information -----------------------------------------------------
 
 project = "Kyuubi"
-
-copyright = "%Y The Apache Software Foundation, Licensed under the Apache License, Version 2.0"
-
-
 author = "Apache Kyuubi Community"
-
+copyright = "%Y The Apache Software Foundation, Licensed under the Apache License, Version 2.0"
 version = get_project_version()
 release = version
-
 
 # -- General configuration ---------------------------------------------------
 
 extensions = [
     "myst_parser",
+    "notfound.extension",
     "sphinx_copybutton",
     "sphinx_togglebutton",
-    "notfound.extension",
 ]
+source_suffix = {".md": "markdown"}
+exclude_patterns = ["requirements.txt", "_build", "Thumbs.db", ".DS_Store"]
+
+# -- MyST configuration ------------------------------------------------------
 
 myst_enable_extensions = [
     "colon_fence",
-    "substitution"
+    "substitution",
 ]
-
+myst_heading_anchors = 5
 myst_substitutions = {
-    "release": release
+    "release": release,
 }
 
-myst_heading_anchors = 5
-
-exclude_patterns = ["requirements.txt", "_build", "Thumbs.db", ".DS_Store"]
-
 # -- Options for HTML output -------------------------------------------------
+
+html_title = "Apache Kyuubi"
+html_logo = "imgs/logo.png"
+html_favicon = "imgs/logo_red_short.png"
+
+html_static_path = ["_static"]
+html_css_files = ["css/custom.css"]
 
 html_theme = "sphinx_book_theme"
 html_theme_options = {
     "repository_url": "https://github.com/apache/kyuubi",
+    "repository_branch": "master",
+    "path_to_docs": "docs",
     "use_repository_button": True,
     "use_edit_page_button": True,
     "use_download_button": True,
     "use_fullscreen_button": True,
-    "repository_branch": "master",
-    "path_to_docs": "docs",
     "home_page_in_toc": False,
     "show_navbar_depth": 1,
     "show_toc_level": 2,
-    "announcement": f"&#129418; Welcome to Kyuubi’s online documentation &#x2728;, v{release}",
     "toc_title": "",
+    "announcement": f"&#129418; Welcome to Kyuubi’s online documentation &#x2728;, v{release}",
 }
-
-html_logo = "imgs/logo.png"
-html_favicon = "imgs/logo_red_short.png"
-html_title = "Apache Kyuubi"
-
-html_static_path = ["_static"]
-html_css_files = ["css/custom.css"]
