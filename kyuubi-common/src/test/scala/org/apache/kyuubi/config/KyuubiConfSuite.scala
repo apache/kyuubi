@@ -410,6 +410,8 @@ class KyuubiConfSuite extends KyuubiFunSuite {
 
   test("validate engine allow lists") {
     KyuubiConf(false).validateEngineAllowLists()
+    // without allow lists, an invalid value in user defaults is left to the sessions of the user
+    KyuubiConf(false).set(s"___bob___.${ENGINE_TYPE.key}", "foo").validateEngineAllowLists()
 
     val conf = KyuubiConf(false)
       .set(ENGINE_TYPE, "TRINO")

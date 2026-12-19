@@ -75,7 +75,9 @@ case class KyuubiConf(loadSysDefault: Boolean = true) extends Logging {
       ENGINE_SHARE_LEVEL -> ENGINE_SHARE_LEVEL_ALLOW_LIST).flatMap {
       case (entry, allowListEntry) =>
         val allowList = get(allowListEntry)
-        val value = get(entry)
+        // Read only with an allow list: reading validates the value, and an invalid value in user
+        // defaults would otherwise fail the server start.
+        lazy val value = get(entry)
         if (allowList.isEmpty || allowList.contains(value)) {
           None
         } else {
