@@ -2775,8 +2775,9 @@ object KyuubiConf {
         " allowed to use. A session using a share level not in the list is rejected on opening." +
         " Empty means all share levels are allowed. It takes effect from the server" +
         " configuration, user defaults included, and cannot be overridden by session or" +
-        " query configurations. The server fails to start if the share level of the server" +
-        " configuration or of any user defaults is not in the list.")
+        " query configurations. The server fails to start, and a refresh of user defaults" +
+        " fails, if the share level of the server configuration or of any user defaults is" +
+        " not in the list.")
       .version("1.14.0")
       .audience(SERVER)
       .immutable
@@ -2814,8 +2815,9 @@ object KyuubiConf {
         " to use. A session using an engine type not in the list is rejected on opening." +
         " Empty means all engine types are allowed. It takes effect from the server" +
         " configuration, user defaults included, and cannot be overridden by session or" +
-        " query configurations. The server fails to start if the engine type of the server" +
-        " configuration or of any user defaults is not in the list.")
+        " query configurations. The server fails to start, and a refresh of user defaults" +
+        " fails, if the engine type of the server configuration or of any user defaults is" +
+        " not in the list.")
       .version("1.14.0")
       .audience(SERVER)
       .immutable

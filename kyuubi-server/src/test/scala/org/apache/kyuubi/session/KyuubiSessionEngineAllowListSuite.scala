@@ -20,6 +20,7 @@ package org.apache.kyuubi.session
 import org.apache.kyuubi.{KyuubiFunSuite, KyuubiSQLException, WithKyuubiServer}
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.config.KyuubiConf._
+import org.apache.kyuubi.server.KyuubiServer
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
 
 class KyuubiSessionEngineAllowListSuite extends WithKyuubiServer with KyuubiFunSuite {
@@ -85,5 +86,17 @@ class KyuubiSessionEngineAllowListSuite extends WithKyuubiServer with KyuubiFunS
     sessionManager.closeSession(openSession(
       Map(ENGINE_SHARE_LEVEL.key -> "SERVER"),
       userWithDefaults))
+  }
+
+  test("a refresh of user defaults with an engine type not allowed is rejected as a whole") {
+    val userDefaults = server.getConf.getAllUserDefaults
+    KyuubiServer.refreshUserDefaultsConf(userDefaults)
+    val caught = intercept[IllegalArgumentException] {
+      // narrows the engine types of the user to exclude TRINO, the server default
+      KyuubiServer.refreshUserDefaultsConf(
+        Map(s"___${userWithDefaults}___.${ENGINE_TYPE_ALLOW_LIST.key}" -> "JDBC"))
+    }
+    assert(caught.getMessage.contains(s"TRINO is not allowed for ${ENGINE_TYPE.key}"))
+    assert(server.getConf.getAllUserDefaults === userDefaults)
   }
 }
