@@ -465,6 +465,18 @@
                                 </move>
                                 <echo level="info">deleting META-INF/native-image folder</echo>
                                 <delete dir="${project.build.directory}/unpacked/META-INF/native-image"></delete>
+                                <copy todir="${project.build.directory}/unpacked/META-INF">
+                                    <fileset dir="${basedir}/../../licenses-binary">
+                                        <include name="LICENSE-BSD-protobuf.txt"></include>
+                                        <include name="LICENSE-BSD-webbit.txt"></include>
+                                        <include name="LICENSE-MIT-checker.txt"></include>
+                                        <include name="LICENSE-MIT-codehaus.txt"></include>
+                                        <include name="LICENSE-MIT-jbzip2.txt"></include>
+                                        <include name="LICENSE-MIT-jfastlz.txt"></include>
+                                        <include name="LICENSE-MIT-libdivsufsort.txt"></include>
+                                        <include name="LICENSE-MIT-netty-messageformatter.txt"></include>
+                                    </fileset>
+                                </copy>
                                 <echo level="info">repackaging netty jar</echo>
                                 <jar basedir="${project.build.directory}/unpacked" destfile="${project.build.directory}/${project.artifactId}-${project.version}.jar"></jar>
                             </target>

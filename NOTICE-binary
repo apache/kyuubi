@@ -199,6 +199,10 @@ It was originally written by Tatu Saloranta (tatu.saloranta@iki.fi), and has
 been in development since 2007.
 It is currently developed by a community of developers.
 
+## Copyright
+
+Copyright 2007-, Tatu Saloranta (tatu.saloranta@iki.fi)
+
 ## Licensing
 
 Jackson 2.x core and extension components are licensed under Apache License 2.0
@@ -209,6 +213,20 @@ To find the details that apply to this artifact see the accompanying LICENSE fil
 A list of contributors may be found from CREDITS(-2.x) file, which is included
 in some artifacts (usually source distributions); but is always available
 from the source code management (SCM) system project uses.
+
+## Third-party Content
+
+Jackson Core bundles a shaded copy of FastDoubleParser
+(https://github.com/wrandelshofer/FastDoubleParser).
+
+FastDoubleParser
+Copyright © 2023 Werner Randelshofer, Switzerland.
+
+fast_double_parser (included in FastDoubleParser)
+Copyright (c) 2022 Daniel Lemire.
+
+Copies of the FastDoubleParser license texts can be found in
+`licenses/LICENSE-fastdoubleparser.txt`.
 
 # Jackson JSON processor
 
@@ -797,6 +815,11 @@ Copy of the Apache 2.0 license can be found in `LICENSE` file.
 Swagger Core - swagger-models
 Copyright (c) 2015. SmartBear Software Inc.
 Swagger Core - swagger-models  is licensed under Apache 2.0 license.
+Copy of the Apache 2.0 license can be found in `LICENSE` file.
+
+Swagger UI - swagger-ui-dist
+Swagger JS - swagger-client
+Copyright 2020-2021 SmartBear Software Inc.
 Copy of the Apache 2.0 license can be found in `LICENSE` file.
 
 
