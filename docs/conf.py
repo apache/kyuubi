@@ -42,8 +42,8 @@ copyright = "%Y The Apache Software Foundation, Licensed under the Apache Licens
 
 author = "Apache Kyuubi Community"
 
-# The full version, including alpha/beta/rc tags
-release = get_project_version()
+version = get_project_version()
+release = version
 
 
 # -- General configuration ---------------------------------------------------
