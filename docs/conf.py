@@ -27,6 +27,7 @@ def get_project_version() -> str:
 
 
 # -- Project information -----------------------------------------------------
+# https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
 project = "Kyuubi"
 author = "Apache Kyuubi Community"
@@ -35,6 +36,7 @@ version = get_project_version()
 release = version
 
 # -- General configuration ---------------------------------------------------
+# https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
 
 extensions = [
     "myst_parser",
@@ -46,6 +48,7 @@ source_suffix = {".md": "markdown"}
 exclude_patterns = ["requirements.txt", "_build", "Thumbs.db", ".DS_Store"]
 
 # -- MyST configuration ------------------------------------------------------
+# https://myst-parser.readthedocs.io/en/latest/configuration.html
 
 myst_enable_extensions = [
     "colon_fence",
@@ -57,6 +60,7 @@ myst_substitutions = {
 }
 
 # -- Options for HTML output -------------------------------------------------
+# https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
 html_title = "Apache Kyuubi"
 html_logo = "imgs/logo.png"
