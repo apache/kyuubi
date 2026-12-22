@@ -202,13 +202,15 @@ private[v1] class OperationsResource extends ApiRequestContext with Logging {
           tRowSet.getRows.get(0).getColVals.asScala.map(c => c.getSetField.name()).toArray
       }
 
-      val rows = rowSet.iterator().asScala.toSeq.map { r =>
+      // The iterator reuses one array for all rows, so copy the values out before calling toSeq,
+      // which is strict since Scala 2.13.
+      val rows = rowSet.iterator().asScala.map { r =>
         new Row(
           (0 until columnSize).map(i => {
             val columnValue = r(i)
             new Field(columnTypes(i), columnValue)
           }).asJava)
-      }
+      }.toSeq
       new ResultRowSet(rows.asJava, rows.size)
     } catch {
       case e: IllegalArgumentException =>
