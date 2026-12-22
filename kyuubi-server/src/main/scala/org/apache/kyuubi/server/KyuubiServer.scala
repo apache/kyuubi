@@ -44,6 +44,7 @@ object KyuubiServer extends Logging {
 
   def startServer(conf: KyuubiConf): KyuubiServer = {
     conf.validateServerVirtualThreadConfigs()
+    conf.validateEngineAllowLists()
     hadoopConf = KyuubiHadoopUtils.newHadoopConf(conf)
     var embeddedZkServer: Option[EmbeddedZookeeper] = None
     if (!ServiceDiscovery.supportServiceDiscovery(conf)) {
@@ -113,11 +114,17 @@ object KyuubiServer extends Logging {
     hadoopConf = _hadoopConf
   }
 
-  private[kyuubi] def refreshUserDefaultsConf(): Unit = kyuubiServer.conf.synchronized {
-    val existedUserDefaults = kyuubiServer.conf.getAllUserDefaults
-    val refreshedUserDefaults = createKyuubiConf().getAllUserDefaults
-    refreshConfig("user defaults", existedUserDefaults, refreshedUserDefaults)
-  }
+  private[kyuubi] def refreshUserDefaultsConf(
+      refreshedUserDefaults: Map[String, String] = createKyuubiConf().getAllUserDefaults): Unit =
+    kyuubiServer.conf.synchronized {
+      val existedUserDefaults = kyuubiServer.conf.getAllUserDefaults
+      // checked as on the server start, and rejected as a whole before any of it is applied
+      val refreshedConf = kyuubiServer.conf.clone
+      existedUserDefaults.keys.foreach(refreshedConf.unset)
+      refreshedUserDefaults.foreach { case (key, value) => refreshedConf.set(key, value) }
+      refreshedConf.validateEngineAllowLists()
+      refreshConfig("user defaults", existedUserDefaults, refreshedUserDefaults)
+    }
 
   private[kyuubi] def refreshKubernetesConf(): Unit = kyuubiServer.conf.synchronized {
     val existedKubernetesConf =

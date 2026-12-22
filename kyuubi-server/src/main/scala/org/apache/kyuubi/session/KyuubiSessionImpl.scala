@@ -73,6 +73,10 @@ class KyuubiSessionImpl(
     case (key, value) => sessionConf.set(key, value)
   }
 
+  // Checked before launchEngineOp is created: the operation is registered on creation, but the
+  // session only closes it once it has run, so a session rejected in open() would leave it behind.
+  checkEngineAllowList()
+
   private lazy val engineCredentials = renewEngineCredentials()
 
   lazy val engine: EngineRef = new EngineRef(
@@ -114,6 +118,13 @@ class KyuubiSessionImpl(
       sessionConf.get(ENGINE_TYPE),
       sessionConf.getAll,
       sessionManager.getConf)
+  }
+
+  private def checkEngineAllowList(): Unit = {
+    val violations = sessionConf.engineAllowListViolations()
+    if (violations.nonEmpty) {
+      throw KyuubiSQLException(violations.mkString("; "))
+    }
   }
 
   @volatile private var _client: KyuubiSyncThriftClient = _

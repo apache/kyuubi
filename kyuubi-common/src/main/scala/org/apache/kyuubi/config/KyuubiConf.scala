@@ -68,6 +68,41 @@ case class KyuubiConf(loadSysDefault: Boolean = true) extends Logging {
     }
   }
 
+  /** Describes each engine type or share level of this conf that is not in its allow list. */
+  private[kyuubi] def engineAllowListViolations(): Seq[String] = {
+    Seq(
+      ENGINE_TYPE -> ENGINE_TYPE_ALLOW_LIST,
+      ENGINE_SHARE_LEVEL -> ENGINE_SHARE_LEVEL_ALLOW_LIST).flatMap {
+      case (entry, allowListEntry) =>
+        val allowList = get(allowListEntry)
+        // Read only with an allow list: reading validates the value, and an invalid value in user
+        // defaults would otherwise fail the server start.
+        lazy val value = get(entry)
+        if (allowList.isEmpty || allowList.contains(value)) {
+          None
+        } else {
+          Some(s"$value is not allowed for ${entry.key} according to the server-side" +
+            s" ${allowListEntry.key}, allowed values: ${allowList.toSeq.sorted.mkString(", ")}")
+        }
+    }
+  }
+
+  /** Checks the engine type and share level of the server defaults and of each user defaults. */
+  private[kyuubi] def validateEngineAllowLists(): Unit = {
+    val serverViolations = engineAllowListViolations()
+    require(serverViolations.isEmpty, serverViolations.mkString("; "))
+    val userViolations = usersWithDefaults.toSeq.sorted.flatMap { user =>
+      getUserDefaults(user).engineAllowListViolations()
+        .map(violation => s"$violation (user defaults of $user)")
+    }
+    require(userViolations.isEmpty, userViolations.mkString("; "))
+  }
+
+  private def usersWithDefaults: Set[String] = {
+    val userDefaultsKey = s"$USER_DEFAULTS_CONF_QUOTE(.+?)$USER_DEFAULTS_CONF_QUOTE\\.".r
+    getAllUserDefaults.keys.flatMap(userDefaultsKey.findPrefixMatchOf(_).map(_.group(1))).toSet
+  }
+
   def set[T](entry: ConfigEntry[T], value: T): KyuubiConf = {
     require(entry != null, "entry cannot be null")
     require(value != null, s"value cannot be null for key: ${entry.key}")
@@ -2734,6 +2769,24 @@ object KyuubiConf {
     .version("1.2.0")
     .fallbackConf(LEGACY_ENGINE_SHARE_LEVEL)
 
+  val ENGINE_SHARE_LEVEL_ALLOW_LIST: ConfigEntry[Set[String]] =
+    buildConf("kyuubi.engine.share.level.allow.list")
+      .doc(s"A comma-separated list of `${ENGINE_SHARE_LEVEL.key}` values that sessions are" +
+        " allowed to use. A session using a share level not in the list is rejected on opening." +
+        " Empty means all share levels are allowed. It takes effect from the server" +
+        " configuration, user defaults included, and cannot be overridden by session or" +
+        " query configurations. The server fails to start, and a refresh of user defaults" +
+        " fails, if the share level of the server configuration or of any user defaults is" +
+        " not in the list.")
+      .version("1.14.0")
+      .audience(SERVER)
+      .immutable
+      .stringConf
+      .transformToUpperCase
+      .toSet()
+      .checkValues(ShareLevel)
+      .createWithDefault(Set.empty)
+
   val ENGINE_TYPE: ConfigEntry[String] = buildConf("kyuubi.engine.type")
     .doc("Specify the detailed engine supported by Kyuubi. The engine type bindings to" +
       " SESSION scope. This configuration is experimental. Currently, available configs are: <ul>" +
@@ -2755,6 +2808,24 @@ object KyuubiConf {
     .transformToUpperCase
     .checkValues(EngineType)
     .createWithDefault(EngineType.SPARK_SQL.toString)
+
+  val ENGINE_TYPE_ALLOW_LIST: ConfigEntry[Set[String]] =
+    buildConf("kyuubi.engine.type.allow.list")
+      .doc(s"A comma-separated list of `${ENGINE_TYPE.key}` values that sessions are allowed" +
+        " to use. A session using an engine type not in the list is rejected on opening." +
+        " Empty means all engine types are allowed. It takes effect from the server" +
+        " configuration, user defaults included, and cannot be overridden by session or" +
+        " query configurations. The server fails to start, and a refresh of user defaults" +
+        " fails, if the engine type of the server configuration or of any user defaults is" +
+        " not in the list.")
+      .version("1.14.0")
+      .audience(SERVER)
+      .immutable
+      .stringConf
+      .transformToUpperCase
+      .toSet()
+      .checkValues(EngineType)
+      .createWithDefault(Set.empty)
 
   val ENGINE_POOL_IGNORE_SUBDOMAIN: ConfigEntry[Boolean] =
     buildConf("kyuubi.engine.pool.ignoreSubdomain")

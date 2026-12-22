@@ -63,4 +63,10 @@ class KyuubiServerSuite extends KyuubiFunSuite {
     val e = intercept[IllegalArgumentException](new KyuubiServer().initialize(conf))
     assert(e.getMessage contains "Invalid Port number")
   }
+
+  test("the server fails to start with an engine type not allowed") {
+    val conf = KyuubiConf(false).set(KyuubiConf.ENGINE_TYPE_ALLOW_LIST, Set("TRINO"))
+    val e = intercept[IllegalArgumentException](KyuubiServer.startServer(conf))
+    assert(e.getMessage contains s"SPARK_SQL is not allowed for ${KyuubiConf.ENGINE_TYPE.key}")
+  }
 }
