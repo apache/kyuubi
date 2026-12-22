@@ -45,7 +45,7 @@ runs:
         echo "path=$path" >> "$GITHUB_OUTPUT"
     - name: Cache archive
       id: cache
-      uses: actions/cache@v6
+      uses: actions/cache/restore@v6
       with:
         path: ${{ steps.archive.outputs.path }}
         key: ${{ inputs.url }}
@@ -71,3 +71,13 @@ runs:
         mkdir -p "$UNTAR_DIR"
         echo "Extracting $ARCHIVE_PATH into $UNTAR_DIR"
         tar -xf "$ARCHIVE_PATH" -C "$UNTAR_DIR"
+    # Only pushes to master and release branches save, so PR refs do not each hold their
+    # own copy of the same archives and evict the base branches' copies from the quota.
+    # Release branches need their own copies because they pin different engine versions.
+    # It runs after extraction, so an archive that fails to extract is never cached.
+    - name: Save archive cache
+      if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/branch-')) && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.archive.outputs.path }}
+        key: ${{ inputs.url }}
