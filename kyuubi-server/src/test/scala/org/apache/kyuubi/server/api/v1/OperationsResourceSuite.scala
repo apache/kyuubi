@@ -174,6 +174,19 @@ class OperationsResourceSuite extends KyuubiFunSuite with RestFrontendTestHelper
     assert(logRowSet.getRowCount == 1)
   }
 
+  test("test get result row set with multiple rows") {
+    val opHandleStr = getOpHandleStr("SELECT id, concat('row-', id) FROM range(3)")
+    checkOpState(opHandleStr, FINISHED)
+    val response = webTarget.path(
+      s"api/v1/operations/$opHandleStr/rowset")
+      .request(MediaType.APPLICATION_JSON).get()
+    assert(200 == response.getStatus)
+    val resultRowSet = response.readEntity(classOf[ResultRowSet])
+    assert(resultRowSet.getRowCount == 3)
+    val rows = resultRowSet.getRows.asScala.map(_.getFields.asScala.map(_.getValue.toString).toList)
+    assert(rows.toList === List(List("0", "row-0"), List("1", "row-1"), List("2", "row-2")))
+  }
+
   test("test invalid max rows") {
     val opHandleStr = getOpHandleStr("select \"test\", 1, 0.32d, true")
     checkOpState(opHandleStr, FINISHED)
