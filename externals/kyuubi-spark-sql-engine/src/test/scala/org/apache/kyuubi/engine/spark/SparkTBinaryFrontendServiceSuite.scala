@@ -160,7 +160,7 @@ class SparkTBinaryFrontendServiceSuite extends KyuubiFunSuite {
   test("addOtherTokens skips tokens the engine does not already hold") {
     val oldCreds = new Credentials()
     oldCreds.addToken(new Text("ha-hdfs:ns1"), newHdfsToken(issueDate = 1000))
-    // ns2 not in oldCreds — engine doesn't hold it
+    // ns2 not in oldCreds - engine doesn't hold it
 
     val pushTokens = Map(
       new Text("ha-hdfs:ns1") -> newHdfsToken(issueDate = 2000),
