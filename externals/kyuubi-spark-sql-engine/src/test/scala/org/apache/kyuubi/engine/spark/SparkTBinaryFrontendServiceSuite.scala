@@ -20,6 +20,7 @@ package org.apache.kyuubi.engine.spark
 import scala.util.Random
 
 import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.hdfs.security.token.delegation.{DelegationTokenIdentifier => HdfsTokenIdent}
 import org.apache.hadoop.hive.thrift.{DelegationTokenIdentifier => HiveTokenIdent}
 import org.apache.hadoop.io.Text
 import org.apache.hadoop.security.Credentials
@@ -119,6 +120,72 @@ class SparkTBinaryFrontendServiceSuite extends KyuubiFunSuite {
     assert(updateCreds.numberOfTokens() == 1)
     assert(updateCreds.getToken(signatureAlias) != null)
     assert(updateCreds.getToken(defaultAlias) == null)
+  }
+
+  test("addOtherTokens accepts entire batch when any single token is newer") {
+    val oldCreds = new Credentials()
+    oldCreds.addToken(new Text("ha-hdfs:ns1"), newHdfsToken(issueDate = 1000))
+    oldCreds.addToken(new Text("ha-hdfs:ns2"), newHdfsToken(issueDate = 2000))
+
+    // Simulate a push where ns1 is newer but ns2 is older (fragmented held tokens
+    // from different server renewals). The batch should still be accepted because
+    // at least one token is newer.
+    val pushTokens = Map(
+      new Text("ha-hdfs:ns1") -> newHdfsToken(issueDate = 1500),
+      new Text("ha-hdfs:ns2") -> newHdfsToken(issueDate = 1500))
+    val updateCreds = new Credentials()
+
+    SparkTBinaryFrontendService.addOtherTokens(pushTokens, oldCreds, updateCreds)
+
+    assert(updateCreds.numberOfTokens() == 2,
+      "both tokens should be accepted when any in the batch is newer")
+  }
+
+  test("addOtherTokens rejects entire batch when all tokens are older") {
+    val oldCreds = new Credentials()
+    oldCreds.addToken(new Text("ha-hdfs:ns1"), newHdfsToken(issueDate = 2000))
+    oldCreds.addToken(new Text("ha-hdfs:ns2"), newHdfsToken(issueDate = 2000))
+
+    val pushTokens = Map(
+      new Text("ha-hdfs:ns1") -> newHdfsToken(issueDate = 1000),
+      new Text("ha-hdfs:ns2") -> newHdfsToken(issueDate = 1000))
+    val updateCreds = new Credentials()
+
+    SparkTBinaryFrontendService.addOtherTokens(pushTokens, oldCreds, updateCreds)
+
+    assert(updateCreds.numberOfTokens() == 0,
+      "no tokens should be accepted when all are older")
+  }
+
+  test("addOtherTokens skips tokens the engine does not already hold") {
+    val oldCreds = new Credentials()
+    oldCreds.addToken(new Text("ha-hdfs:ns1"), newHdfsToken(issueDate = 1000))
+    // ns2 not in oldCreds — engine doesn't hold it
+
+    val pushTokens = Map(
+      new Text("ha-hdfs:ns1") -> newHdfsToken(issueDate = 2000),
+      new Text("ha-hdfs:ns2") -> newHdfsToken(issueDate = 2000))
+    val updateCreds = new Credentials()
+
+    SparkTBinaryFrontendService.addOtherTokens(pushTokens, oldCreds, updateCreds)
+
+    assert(updateCreds.getToken(new Text("ha-hdfs:ns1")) != null)
+    assert(updateCreds.getToken(new Text("ha-hdfs:ns2")) == null,
+      "unknown tokens should not be accepted")
+  }
+
+  private def newHdfsToken(issueDate: Long): Token[TokenIdentifier] = {
+    val tokenId = new HdfsTokenIdent()
+    tokenId.setIssueDate(issueDate)
+    tokenId.setOwner(new Text("owner"))
+    tokenId.setRenewer(new Text("renewer"))
+    val token = new Token[TokenIdentifier]
+    token.setID(tokenId.getBytes)
+    token.setKind(tokenId.getKind)
+    val password = new Array[Byte](128)
+    Random.nextBytes(password)
+    token.setPassword(password)
+    token
   }
 
   private def newHiveToken(issueDate: Long, service: String): Token[TokenIdentifier] = {
