@@ -17,6 +17,10 @@
 
 package org.apache.kyuubi.server
 
+import java.nio.file.{Files, Paths, StandardCopyOption}
+
+import scala.concurrent.duration._
+
 import org.apache.hadoop.security.UserGroupInformation
 
 import org.apache.kyuubi.KerberizedTestHelper
@@ -55,4 +59,29 @@ class KinitAuxiliaryServiceSuite extends KerberizedTestHelper {
     }
   }
 
+  test("failed kinit is not retried immediately") {
+    tryWithSecurityEnabled {
+      val keytab = Files.createTempFile("kinit", ".keytab")
+      Files.copy(Paths.get(testKeytab), keytab, StandardCopyOption.REPLACE_EXISTING)
+      val service = new KinitAuxiliaryService()
+      val conf = KyuubiConf()
+        .set(KyuubiConf.SERVER_PRINCIPAL, testPrincipal)
+        .set(KyuubiConf.SERVER_KEYTAB, keytab.toString)
+        .set(KyuubiConf.KINIT_MAX_ATTEMPTS, Int.MaxValue)
+      service.initialize(conf)
+      // the login above has succeeded, every following `kinit` fails without the keytab
+      Files.delete(keytab)
+
+      val attemptsField = classOf[KinitAuxiliaryService].getDeclaredFields
+        .find(_.getName.endsWith("kinitAttempts")).get
+      attemptsField.setAccessible(true)
+      service.start()
+      eventually(timeout(30.seconds), interval(100.milliseconds)) {
+        assert(attemptsField.getInt(service) > 0)
+      }
+      Thread.sleep(3000)
+      assert(attemptsField.getInt(service) === 1)
+      service.stop()
+    }
+  }
 }
