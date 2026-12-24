@@ -1683,7 +1683,16 @@
                                 <directory>${project.basedir}/spark-warehouse</directory>
                             </fileset>
                             <fileset>
+                                <directory>${project.basedir}/web-ui/coverage</directory>
+                            </fileset>
+                            <fileset>
                                 <directory>${project.basedir}/web-ui/dist</directory>
+                            </fileset>
+                            <fileset>
+                                <directory>${project.basedir}/web-ui/node</directory>
+                            </fileset>
+                            <fileset>
+                                <directory>${project.basedir}/web-ui/node_modules</directory>
                             </fileset>
                         </filesets>
                     </configuration>
@@ -1858,6 +1867,22 @@
         </pluginManagement>
 
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-clean-plugin</artifactId>
+                <inherited>false</inherited>
+                <configuration>
+                    <filesets combine.children="append">
+                        <fileset>
+                            <directory>${project.basedir}/work</directory>
+                            <includes>
+                                <include>**/*</include>
+                            </includes>
+                        </fileset>
+                    </filesets>
+                </configuration>
+            </plugin>
+
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
                 <artifactId>flatten-maven-plugin</artifactId>
