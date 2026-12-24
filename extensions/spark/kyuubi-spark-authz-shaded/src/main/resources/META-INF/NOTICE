@@ -10,3 +10,7 @@ This binary artifact contains
 
 Apache Ranger
 Copyright 2014-2022 The Apache Software Foundation
+
+Jackson Core includes FastDoubleParser.
+Copyright © 2023 Werner Randelshofer, Switzerland. MIT License.
+See META-INF/FastDoubleParser-NOTICE for the component attributions.

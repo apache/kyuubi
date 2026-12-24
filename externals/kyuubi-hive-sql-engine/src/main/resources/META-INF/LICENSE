@@ -214,4 +214,16 @@ org.scala-lang:scala-library
 com.fasterxml.jackson.core:jackson-annotations
 com.fasterxml.jackson.core:jackson-core
 com.fasterxml.jackson.core:jackson-databind
-com.fasterxml.jackson.module:jackson-module-scala_2.12
+com.fasterxml.jackson.module:jackson-module-scala_*
+
+BSD License
+-----------
+com.fasterxml.jackson.core:jackson-core (bigint in FastDoubleParser, BSD-2-Clause, see META-INF/FastDoubleParser-LICENSE)
+
+MIT License
+-----------
+com.fasterxml.jackson.core:jackson-core (FastDoubleParser 2.0.1 and fast_float, see META-INF/FastDoubleParser-LICENSE)
+
+Boost Software License 1.0
+--------------------------
+com.fasterxml.jackson.core:jackson-core (fast_double_parser in FastDoubleParser, see META-INF/FastDoubleParser-LICENSE)
