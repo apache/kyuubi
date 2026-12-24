@@ -211,23 +211,14 @@
                         <relocation>
                             <pattern>com.fasterxml.jackson</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.com.fasterxml.jackson</shadedPattern>
-                            <includes>
-                                <include>com.fasterxml.jackson.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>com.google.common</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.com.google.common</shadedPattern>
-                            <includes>
-                                <include>com.google.common.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>com.google.thirdparty</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.com.google.thirdparty</shadedPattern>
-                            <includes>
-                                <include>com.google.thirdparty.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>org.apache.commons.codec</pattern>

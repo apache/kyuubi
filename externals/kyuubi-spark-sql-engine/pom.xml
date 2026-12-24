@@ -303,6 +303,7 @@
                                 <exclude>META-INF/license/**</exclude>
                                 <exclude>META-INF/licenses/**</exclude>
                                 <exclude>META-INF/maven/**</exclude>
+                                <exclude>META-INF/native-image/**</exclude>
                                 <exclude>LICENSE.txt</exclude>
                                 <exclude>NOTICE.txt</exclude>
                                 <exclude>mozilla/**</exclude>
@@ -311,19 +312,18 @@
                         </filter>
                     </filters>
                     <relocations>
+                        <!-- Netty derives the native library name from its relocated package name -->
+                        <relocation>
+                            <pattern>META-INF/native/libnetty_</pattern>
+                            <shadedPattern>META-INF/native/liborg_apache_kyuubi_shade_netty_</shadedPattern>
+                        </relocation>
                         <relocation>
                             <pattern>dev.failsafe</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.dev.failsafe</shadedPattern>
-                            <includes>
-                                <include>dev.failsafe.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>io.etcd</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.io.etcd</shadedPattern>
-                            <includes>
-                                <include>io.etcd.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>io.grpc</pattern>
@@ -332,9 +332,6 @@
                         <relocation>
                             <pattern>io.netty</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.io.netty</shadedPattern>
-                            <includes>
-                                <include>io.netty.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>io.perfmark</pattern>
@@ -343,9 +340,6 @@
                         <relocation>
                             <pattern>io.vertx</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.io.vertx</shadedPattern>
-                            <includes>
-                                <include>io.vertx.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>android.annotation</pattern>
@@ -354,23 +348,14 @@
                         <relocation>
                             <pattern>com.google.common</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.com.google.common</shadedPattern>
-                            <includes>
-                                <include>com.google.common.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>com.google.thirdparty</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.com.google.thirdparty</shadedPattern>
-                            <includes>
-                                <include>com.google.thirdparty.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>com.google.protobuf</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.com.google.protobuf</shadedPattern>
-                            <includes>
-                                <include>com.google.protobuf.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>org.codehaus.mojo.animal_sniffer</pattern>
@@ -440,35 +425,6 @@
                             <goal>shade</goal>
                         </goals>
                         <phase>package</phase>
-                    </execution>
-                </executions>
-            </plugin>
-
-            <plugin>
-                <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-antrun-plugin</artifactId>
-                <executions>
-                    <execution>
-                        <id>rename-native-library</id>
-                        <goals>
-                            <goal>run</goal>
-                        </goals>
-                        <phase>package</phase>
-                        <configuration>
-                            <target>
-                                <echo level="info">unpacking netty jar</echo>
-                                <unzip dest="${project.build.directory}/unpacked/" src="${project.build.directory}/${project.artifactId}-${project.version}.jar"></unzip>
-                                <echo level="info">renaming netty native libraries</echo>
-                                <move includeemptydirs="false" todir="${project.build.directory}/unpacked/META-INF/native">
-                                    <fileset dir="${project.build.directory}/unpacked/META-INF/native"></fileset>
-                                    <mapper from="libnetty_(tcnative_linux|transport_native_epoll)_(aarch_64.so|x86_64.so)" to="liborg_apache_kyuubi_shade_netty_\1_\2" type="regexp"></mapper>
-                                </move>
-                                <echo level="info">deleting META-INF/native-image folder</echo>
-                                <delete dir="${project.build.directory}/unpacked/META-INF/native-image"></delete>
-                                <echo level="info">repackaging netty jar</echo>
-                                <jar basedir="${project.build.directory}/unpacked" destfile="${project.build.directory}/${project.artifactId}-${project.version}.jar"></jar>
-                            </target>
-                        </configuration>
                     </execution>
                 </executions>
             </plugin>
