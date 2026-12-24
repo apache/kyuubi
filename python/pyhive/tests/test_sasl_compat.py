@@ -87,6 +87,29 @@ class TestPureSASLClient(unittest.TestCase):
         self.assertEqual(result, False)
         self.assertEqual(self.sasl.getError(), 'None of the mechanisms listed meet all required properties')
 
+
+    def test_encode_decode_calls_wrap_and_unwrap_for_auth(self):
+        with patch.object(self.sasl, 'wrap', return_value=b'wrapped') as mock_wrap:
+            with patch.object(self.sasl, 'unwrap', return_value=b'unwrapped') as mock_unwrap:
+                self.assertEqual(self.sasl.encode(b'plain'), (True, b'wrapped'))
+                self.assertEqual(self.sasl.decode(b'framed'), (True, b'unwrapped'))
+                mock_wrap.assert_called_once_with(b'plain')
+                mock_unwrap.assert_called_once_with(b'framed')
+
+    def test_encode_decode_length_prefix_for_auth_int_and_conf(self):
+        for qop in (QOP.AUTH_INT, QOP.AUTH_CONF):
+            with patch.object(type(self.sasl), 'qop', qop):
+                payload = b'wrapped-token'
+                framed = struct.pack('>I', len(payload)) + payload
+                with patch.object(self.sasl, 'wrap', return_value=payload) as mock_wrap:
+                    self.assertEqual(self.sasl.encode(b'plain'), (True, framed))
+                    mock_wrap.assert_called_once_with(b'plain')
+                with patch.object(self.sasl, 'unwrap', return_value=b'plain') as mock_unwrap:
+                    self.assertEqual(self.sasl.decode(framed), (True, b'plain'))
+                    mock_unwrap.assert_called_once_with(payload)
+                self.assertEqual(self.sasl.decode(b'\x00\x01'), (False, None))
+                self.assertEqual(self.sasl.decode(struct.pack('>I', 10) + b'short'), (False, None))
+
 """Assuming Client initilization went well and a mechanism is chosen, Below are the test cases for different mechanims"""
 
 class _BaseMechanismTests(unittest.TestCase):
