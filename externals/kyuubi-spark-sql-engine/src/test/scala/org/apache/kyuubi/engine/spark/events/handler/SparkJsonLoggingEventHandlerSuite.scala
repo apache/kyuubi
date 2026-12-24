@@ -20,6 +20,7 @@ package org.apache.kyuubi.engine.spark.events.handler
 import java.nio.file.Paths
 import java.util.UUID
 
+import org.apache.spark.kyuubi.SparkUtilsHelper
 import org.scalatest.time.SpanSugar._
 
 import org.apache.kyuubi.{TestUtils, Utils}
@@ -47,6 +48,32 @@ class SparkJsonLoggingEventHandlerSuite extends WithSparkSQLEngine with HiveJDBC
 
   override protected def jdbcUrl: String = getJdbcUrl
 
+  test("redaction uses the active Spark configuration even when settings contain another regex") {
+    val sparkConf = spark.sparkContext.getConf
+    val regexKey = "spark.redaction.regex"
+    sparkConf.set(regexKey, sparkConf.get(regexKey) + "|private[.]option")
+    val settings = Map(
+      regexKey -> "password",
+      "spark.test.private.option" -> marker,
+      "kyuubi.ha.zookeeper.auth.digest" -> marker)
+
+    val redacted = SparkUtilsHelper.redact(sparkConf, settings)
+    assert(redacted("spark.test.private.option") === REDACTION_REPLACEMENT_TEXT)
+    assert(redacted("kyuubi.ha.zookeeper.auth.digest") === REDACTION_REPLACEMENT_TEXT)
+  }
+
+  test("EngineEvent can be logged when the dynamic allocation flag is redacted") {
+    val event = EngineEvent(engine)
+    def summary(enabled: String): String = event.copy(settings = Map(
+      "spark.dynamicAllocation.enabled" -> enabled,
+      "spark.dynamicAllocation.maxExecutors" -> "10",
+      "spark.executor.instances" -> "2")).toString
+
+    assert(summary("true").contains("maxNum: 10"))
+    assert(summary("false").contains("maxNum: 2"))
+    assert(summary(REDACTION_REPLACEMENT_TEXT).contains("maxNum: 2"))
+  }
+
   test("round-trip for event logging service") {
     val sessionEventPath = Paths.get(logRoot, "session")
     val engineEvents = TestUtils.readEventLines(
@@ -55,7 +82,7 @@ class SparkJsonLoggingEventHandlerSuite extends WithSparkSQLEngine with HiveJDBC
     assert(engineEvents.nonEmpty)
     engineEvents.foreach { json =>
       val containsMarker = json.contains(marker)
-      assert(!containsMarker)
+      assert(!containsMarker, "EngineEvent JSON contains a sensitive marker")
       val event = JsonProtocol.jsonToEvent(json, classOf[EngineEvent]).asInstanceOf[EngineEvent]
       assert(event.settings("spark.test.password") === REDACTION_REPLACEMENT_TEXT)
       assert(event.settings("kyuubi.test.description") === REDACTION_REPLACEMENT_TEXT)

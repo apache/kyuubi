@@ -68,6 +68,7 @@ case class EngineEvent(
     val driverMemory = settings.getOrElse("spark.driver.memory", "1g")
     val executorCore = settings.getOrElse("spark.executor.cores", 2)
     val executorMemory = settings.getOrElse("spark.executor.memory", "1g")
+    // A custom redaction pattern may have masked this boolean setting.
     val dae = settings.get("spark.dynamicAllocation.enabled").exists(_.equalsIgnoreCase("true"))
     val maxExecutors =
       if (dae) {
@@ -125,6 +126,6 @@ object EngineEvent {
       endTime = -1L,
       state = engine.getServiceState.id,
       diagnostic = "",
-      SparkUtilsHelper.redact(settings).toMap)
+      SparkUtilsHelper.redact(sparkConf, settings))
   }
 }

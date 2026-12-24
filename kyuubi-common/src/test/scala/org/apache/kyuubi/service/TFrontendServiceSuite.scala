@@ -457,6 +457,8 @@ class TFrontendServiceSuite extends KyuubiFunSuite {
     withSessionHandle { (client, handle) =>
       val req = new TExecuteStatementReq(handle, "select 'statement-marker'")
       req.setConfOverlay(Map("custom" -> "overlay-marker").asJava)
+      req.setRunAsync(true)
+      req.setQueryTimeout(17L)
       val appender = new LogAppender()
       appender.setThreshold(Level.DEBUG)
       val frontend = server.frontendServices.head.getClass.getName
@@ -464,7 +466,8 @@ class TFrontendServiceSuite extends KyuubiFunSuite {
         assert(client.ExecuteStatement(req).getStatus.getStatusCode === TStatusCode.SUCCESS_STATUS)
       }
       val messages = appender.loggingEvents.map(_.getMessage.getFormattedMessage)
-      assert(messages.exists(_.contains("ExecuteStatement")))
+      val expected = s"ExecuteStatement(${SessionHandle(handle)}, runAsync=true, queryTimeout=17)"
+      assert(messages.contains(expected))
       assert(!messages.exists(_.contains("statement-marker")))
       assert(!messages.exists(_.contains("overlay-marker")))
     }
