@@ -204,9 +204,6 @@
                         <relocation>
                             <pattern>com.fasterxml.jackson</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.com.fasterxml.jackson</shadedPattern>
-                            <includes>
-                                <include>com.fasterxml.jackson.**</include>
-                            </includes>
                         </relocation>
                     </relocations>
                     <transformers>

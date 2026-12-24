@@ -249,7 +249,7 @@
         <maven.plugin.flatten.version>1.6.0</maven.plugin.flatten.version>
         <maven.plugin.frontend.version>1.12.1</maven.plugin.frontend.version>
         <maven.plugin.frontend.inheritsProxyConfigFromMaven>false</maven.plugin.frontend.inheritsProxyConfigFromMaven>
-        <maven.plugin.scala.version>4.9.2</maven.plugin.scala.version>
+        <maven.plugin.scala.version>4.10.2</maven.plugin.scala.version>
         <maven.plugin.scalatest.version>2.2.0</maven.plugin.scalatest.version>
         <maven.plugin.scalatest.exclude.tags>org.scalatest.tags.Slow</maven.plugin.scalatest.exclude.tags>
         <maven.plugin.scalatest.include.tags></maven.plugin.scalatest.include.tags>
@@ -1425,11 +1425,9 @@
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-compiler-plugin</artifactId>
                     <configuration>
-                        <maxmem>1024m</maxmem>
-                        <fork>true</fork>
-                        <compilerArgs>
-                            <arg>-Xlint:all,-serial,-path,-processing</arg>
-                        </compilerArgs>
+                        <!-- Java sources are compiled by scala-maven-plugin -->
+                        <skipMain>true</skipMain>
+                        <skip>true</skip>
                     </configuration>
                 </plugin>
 
@@ -1440,6 +1438,9 @@
                     <configuration>
                         <scalaVersion>${scala.version}</scalaVersion>
                         <recompileMode>incremental</recompileMode>
+                        <!-- Zinc looks for the analysis of upstream modules next to their output directories -->
+                        <analysisCacheFile>${project.build.outputDirectory}/../analysis/compile</analysisCacheFile>
+                        <testAnalysisCacheFile>${project.build.testOutputDirectory}/../analysis/test-compile</testAnalysisCacheFile>
                         <args>
                             <arg>-unchecked</arg>
                             <arg>-deprecation</arg>
@@ -1451,11 +1452,6 @@
                             <arg>-Xfatal-warnings</arg>
                             <arg>-Ywarn-unused:imports</arg>
                         </args>
-                        <jvmArgs>
-                            <jvmArg>-Xms1024m</jvmArg>
-                            <jvmArg>-Xmx1024m</jvmArg>
-                            <jvmArg>-XX:ReservedCodeCacheSize=512M</jvmArg>
-                        </jvmArgs>
                         <javacArgs>
                             <javacArg>-Xlint:all,-serial,-path,-try,-processing</javacArg>
                         </javacArgs>

@@ -168,16 +168,10 @@
                         <relocation>
                             <pattern>com.google.common</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.com.google.common</shadedPattern>
-                            <includes>
-                                <include>com.google.common.**</include>
-                            </includes>
                         </relocation>
                         <relocation>
                             <pattern>io.trino.tpch</pattern>
                             <shadedPattern>${kyuubi.shade.packageName}.io.trino.tpch</shadedPattern>
-                            <includes>
-                                <include>io.trino.tpch.**</include>
-                            </includes>
                         </relocation>
                     </relocations>
                 </configuration>
