@@ -1438,6 +1438,9 @@
                     <configuration>
                         <scalaVersion>${scala.version}</scalaVersion>
                         <recompileMode>incremental</recompileMode>
+                        <!-- Zinc looks for the analysis of upstream modules next to their output directories -->
+                        <analysisCacheFile>${project.build.outputDirectory}/../analysis/compile</analysisCacheFile>
+                        <testAnalysisCacheFile>${project.build.testOutputDirectory}/../analysis/test-compile</testAnalysisCacheFile>
                         <args>
                             <arg>-unchecked</arg>
                             <arg>-deprecation</arg>
