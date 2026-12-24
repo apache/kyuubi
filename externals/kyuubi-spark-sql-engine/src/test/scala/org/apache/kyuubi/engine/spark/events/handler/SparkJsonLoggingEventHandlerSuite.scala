@@ -18,6 +18,7 @@
 package org.apache.kyuubi.engine.spark.events.handler
 
 import java.nio.file.Paths
+import java.util.UUID
 
 import org.scalatest.time.SpanSugar._
 
@@ -29,14 +30,18 @@ import org.apache.kyuubi.events.EventLoggerType._
 import org.apache.kyuubi.events.JsonProtocol
 import org.apache.kyuubi.operation.{HiveJDBCTestHelper, OperationHandle}
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TExecuteStatementReq
+import org.apache.kyuubi.util.command.CommandLineUtils.REDACTION_REPLACEMENT_TEXT
 
 class SparkJsonLoggingEventHandlerSuite extends WithSparkSQLEngine with HiveJDBCTestHelper {
 
+  private val marker = UUID.randomUUID().toString
   private val logRoot = "file://" + Utils.createTempDir().toString
 
   override def withKyuubiConf: Map[String, String] = Map(
     KyuubiConf.ENGINE_SPARK_EVENT_LOGGERS.key -> s"$JSON",
     KyuubiConf.ENGINE_EVENT_JSON_LOG_PATH.key -> logRoot,
+    "spark.test.password" -> marker,
+    "kyuubi.test.description" -> s"token=$marker",
     "spark.eventLog.enabled" -> "true",
     "spark.eventLog.dir" -> logRoot)
 
@@ -47,8 +52,18 @@ class SparkJsonLoggingEventHandlerSuite extends WithSparkSQLEngine with HiveJDBC
     val engineEvents = TestUtils.readEventLines(
       logRoot,
       s"engine/day=*/${KyuubiSparkUtil.engineId}.json")
-    val readEvent = JsonProtocol.jsonToEvent(engineEvents.head, classOf[EngineEvent])
-    assert(readEvent.isInstanceOf[EngineEvent])
+    assert(engineEvents.nonEmpty)
+    engineEvents.foreach { json =>
+      val containsMarker = json.contains(marker)
+      assert(!containsMarker)
+      val event = JsonProtocol.jsonToEvent(json, classOf[EngineEvent]).asInstanceOf[EngineEvent]
+      assert(event.settings("spark.test.password") === REDACTION_REPLACEMENT_TEXT)
+      assert(event.settings("kyuubi.test.description") === REDACTION_REPLACEMENT_TEXT)
+      assert(event.settings("spark.eventLog.enabled") === "true")
+    }
+    assert(spark.sparkContext.getConf.get("spark.test.password") === marker)
+    assert(kyuubiConf.getOption("kyuubi.test.description").contains(s"token=$marker"))
+
     withJdbcStatement() { statement =>
       val table = Paths.get(logRoot, "engine")
       val resultSet = statement.executeQuery(s"SELECT * FROM `json`.`$table`")

@@ -21,6 +21,7 @@ import java.time.Duration
 
 import scala.collection.JavaConverters._
 
+import org.apache.logging.log4j.Level
 import org.scalatest.time._
 
 import org.apache.kyuubi.{KyuubiFunSuite, KyuubiSQLException, Utils}
@@ -449,6 +450,23 @@ class TFrontendServiceSuite extends KyuubiFunSuite {
       assert(resp2.getStatus.getStatusCode === TStatusCode.ERROR_STATUS)
       assert(resp2.getStatus.getSqlState === null)
       assert(resp2.getStatus.getErrorMessage startsWith "Invalid SessionHandle")
+    }
+  }
+
+  test("ExecuteStatement debug logs omit the SQL and configuration values") {
+    withSessionHandle { (client, handle) =>
+      val req = new TExecuteStatementReq(handle, "select 'statement-marker'")
+      req.setConfOverlay(Map("custom" -> "overlay-marker").asJava)
+      val appender = new LogAppender()
+      appender.setThreshold(Level.DEBUG)
+      val frontend = server.frontendServices.head.getClass.getName
+      withLogAppender(appender, Seq(frontend), Some(Level.DEBUG)) {
+        assert(client.ExecuteStatement(req).getStatus.getStatusCode === TStatusCode.SUCCESS_STATUS)
+      }
+      val messages = appender.loggingEvents.map(_.getMessage.getFormattedMessage)
+      assert(messages.exists(_.contains("ExecuteStatement")))
+      assert(!messages.exists(_.contains("statement-marker")))
+      assert(!messages.exists(_.contains("overlay-marker")))
     }
   }
 

@@ -237,7 +237,6 @@ abstract class TFrontendService(name: String)
   }
 
   override def ExecuteStatement(req: TExecuteStatementReq): TExecuteStatementResp = {
-    debug(req.toString)
     val resp = new TExecuteStatementResp
     try {
       val sessionHandle = SessionHandle(req.getSessionHandle)
@@ -245,6 +244,8 @@ abstract class TFrontendService(name: String)
       val runAsync = req.isRunAsync
       val confOverlay = Option(req.getConfOverlay).getOrElse(Map.empty.asJava)
       val queryTimeout = req.getQueryTimeout
+      // SQL and configuration values have not been redacted at the Thrift boundary.
+      debug(s"ExecuteStatement($sessionHandle, runAsync=$runAsync, queryTimeout=$queryTimeout)")
       val operationHandle = be.executeStatement(
         sessionHandle,
         statement,

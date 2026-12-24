@@ -38,6 +38,11 @@ object SparkUtilsHelper extends Logging {
     Utils.redact(regex, text)
   }
 
+  /** Apply Spark's redaction rules to the complete set of engine settings. */
+  def redact(settings: Map[String, String]): Seq[(String, String)] = {
+    Utils.redact(settings).toSeq
+  }
+
   private val readOnlySparkConfCls = DynClasses.builder()
     .impl("org.apache.spark.ReadOnlySparkConf")
     .orNull()
