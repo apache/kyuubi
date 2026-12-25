@@ -44,11 +44,11 @@ The current supported share levels are,
 
 |   Share Level    |            Syntax            |           Scenario           |               Isolation Degree               |     Shareability      |
 |------------------|------------------------------|------------------------------|----------------------------------------------|-----------------------|
-| **CONNECTION**   | One engine per session       | Large-scale ETL </br> Ad hoc | High                                         | Low                   |
-| **USER**         | One engine per user          | Ad hoc </br> Small-scale ETL | Medium                                       | Medium                |
-| **GROUP**        | One engine per primary group | Ad hoc </br> Small-scale ETL | Low                                          | High                  |
+| **CONNECTION**   | One engine per session       | Large-scale ETL <br/> Ad hoc | High                                         | Low                   |
+| **USER**         | One engine per user          | Ad hoc <br/> Small-scale ETL | Medium                                       | Medium                |
+| **GROUP**        | One engine per primary group | Ad hoc <br/> Small-scale ETL | Low                                          | High                  |
 | **SERVER_LOCAL** | One engine per Kyuubi server | Resource load balancing      | Very Low                                     | Very High             |
-| **SERVER**       | One engine per cluster       | Admin                        | Highest If Secured </br> Lowest If Unsecured | Admin ONLY If Secured |
+| **SERVER**       | One engine per cluster       | Admin                        | Highest If Secured <br/> Lowest If Unsecured | Admin ONLY If Secured |
 
 - Better isolation degree of engines gives us better stability of an engine and the query executions running on it.
 - Better shareability of engines means we are more likely to reuse an engine which is already in full speed.
