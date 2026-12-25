@@ -255,9 +255,11 @@ class KyuubiConfSuite extends KyuubiFunSuite {
   test("getEngineConf filters by audience") {
     val kyuubiConf = KyuubiConf(false)
     kyuubiConf.set(FRONTEND_THRIFT_BINARY_BIND_PORT.key, "10009")
+    kyuubiConf.set(SESSION_CLOSE_ON_DISCONNECT.key, "false")
     kyuubiConf.set(ENGINE_SHARE_LEVEL.key, "USER")
     val sparkConf = kyuubiConf.getEngineConf(EngineType.SPARK_SQL)
     assert(!sparkConf.contains(FRONTEND_THRIFT_BINARY_BIND_PORT.key))
+    assert(!sparkConf.contains(SESSION_CLOSE_ON_DISCONNECT.key))
     assert(sparkConf.contains(ENGINE_SHARE_LEVEL.key))
   }
 

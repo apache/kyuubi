@@ -76,6 +76,7 @@ class KyuubiSessionImpl(
   // Checked before launchEngineOp is created: the operation is registered on creation, but the
   // session only closes it once it has run, so a session rejected in open() would leave it behind.
   checkEngineAllowList()
+  private[kyuubi] val closeOnDisconnect: Boolean = sessionConf.get(SESSION_CLOSE_ON_DISCONNECT)
 
   private lazy val engineCredentials = renewEngineCredentials()
 
@@ -157,7 +158,8 @@ class KyuubiSessionImpl(
     handleSessionException {
       withDiscoveryClient(sessionConf) { discoveryClient =>
         var openEngineSessionConf =
-          optimizedConf ++ Map(KYUUBI_SESSION_HANDLE_KEY -> handle.identifier.toString)
+          (optimizedConf - SESSION_CLOSE_ON_DISCONNECT.key) ++
+            Map(KYUUBI_SESSION_HANDLE_KEY -> handle.identifier.toString)
         if (engineCredentials.nonEmpty) {
           sessionConf.set(KYUUBI_ENGINE_CREDENTIALS_KEY, engineCredentials)
           openEngineSessionConf =
