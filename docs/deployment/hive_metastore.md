@@ -112,9 +112,9 @@ Use remote metastore database or server mode depends on the server-side configur
 
 ### Remote Metastore Server
 
-|        Name         |                        Value                         |                    Meaning                     |
-|---------------------|------------------------------------------------------|------------------------------------------------|
-| hive.metastore.uris | `thrift://<host>:<port>`, `thrift://<host1>:<port1>` | host and port for the Thrift metastore server. |
+|        Name         |                       Value                       |                    Meaning                     |
+|---------------------|---------------------------------------------------|------------------------------------------------|
+| hive.metastore.uris | `thrift://<host>:<port>,thrift://<host1>:<port1>` | host and port for the Thrift metastore server. |
 
 ## Activate Configurations
 
