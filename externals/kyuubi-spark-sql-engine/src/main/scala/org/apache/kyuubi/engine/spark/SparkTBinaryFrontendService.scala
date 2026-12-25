@@ -205,21 +205,33 @@ object SparkTBinaryFrontendService extends Logging {
     }
   }
 
-  private def addOtherTokens(
+  private[spark] def addOtherTokens(
       tokens: Map[Text, Token[_ <: TokenIdentifier]],
       oldCreds: Credentials,
       updateCreds: Credentials): Unit = {
-    tokens.foreach { case (alias, newToken) =>
-      val oldToken = oldCreds.getToken(alias)
-      if (oldToken != null) {
-        if (KyuubiHadoopUtils.compareIssueDate(newToken, oldToken) > 0) {
-          updateCreds.addToken(alias, newToken)
-        } else {
-          warn(s"Ignore token with earlier issue date: $newToken")
-        }
+    val knownTokens = tokens.filter { case (alias, newToken) =>
+      if (oldCreds.getToken(alias) != null) {
+        true
       } else {
         info(s"Ignore unknown token $newToken")
+        false
       }
+    }
+    // All tokens in a credential push come from the same server renewal cycle, so they
+    // share the same issueDate. In multi-server HA, per-token comparison fragments the
+    // engine's held tokens across different servers' cycles, compounding the rejection
+    // rate well beyond the theoretical (N-1)/N. Accepting at the batch level keeps the
+    // held token set coherent.
+    val anyNewer = knownTokens.exists { case (alias, newToken) =>
+      KyuubiHadoopUtils.compareIssueDate(newToken, oldCreds.getToken(alias)) > 0
+    }
+    if (anyNewer) {
+      knownTokens.foreach { case (alias, newToken) =>
+        updateCreds.addToken(alias, newToken)
+      }
+    } else if (knownTokens.nonEmpty) {
+      warn(s"Ignore ${knownTokens.size} tokens with earlier issue dates" +
+        " than currently held tokens")
     }
   }
 
