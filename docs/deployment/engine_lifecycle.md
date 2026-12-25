@@ -44,10 +44,10 @@ To better improve the overall resource utilization of the cluster,
 
 ### Engine TTL
 
-|                     Key                      |                                    Default                                     |                                                                                                    Meaning                                                                                                    |                  Type                   |                Since                 |
-|----------------------------------------------|--------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|--------------------------------------|
-| kyuubi\.session\.engine<br>\.check\.interval | <div style='width: 65pt;word-wrap: break-word;white-space: normal'>PT5M</div>  | <div style='width: 170pt;word-wrap: break-word;white-space: normal'>The check interval for engine timeout</div>                                                                                               | <div style='width: 30pt'>duration</div> | <div style='width: 20pt'>1.0.0</div> |
-| kyuubi\.session\.engine<br>\.idle\.timeout   | <div style='width: 65pt;word-wrap: break-word;white-space: normal'>PT30M</div> | <div style='width: 170pt;word-wrap: break-word;white-space: normal'>engine timeout, the engine will self-terminate when it's not accessed for this duration. 0 or negative means not to self-terminate.</div> | <div style='width: 30pt'>duration</div> | <div style='width: 20pt'>1.0.0</div> |
+|                 Key                  | Default |                                                               Meaning                                                               |   Type   | Since |
+|--------------------------------------|---------|-------------------------------------------------------------------------------------------------------------------------------------|----------|-------|
+| kyuubi.session.engine.check.interval | `PT5M`  | The check interval for engine timeout                                                                                               | duration | 1.0.0 |
+| kyuubi.session.engine.idle.timeout   | `PT30M` | Engine timeout, the engine will self-terminate when it's not accessed for this duration. 0 or negative means not to self-terminate. | duration | 1.0.0 |
 
 The above two configurations can be used together to set the TTL of engines.
 These configurations are user-facing and able to use in JDBC urls.
