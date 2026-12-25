@@ -2863,17 +2863,41 @@ object KyuubiConf {
     .intConf
     .createWithDefault(-1)
 
+  val ENGINE_POOL_ADAPTIVE_SESSION_THRESHOLD: ConfigEntry[Int] =
+    buildConf("kyuubi.engine.pool.adaptive.session.threshold")
+      .doc("For the ADAPTIVE engine pool select policy: the open session count at which a " +
+        "pooled engine counts as busy, so that a new session launches another engine.")
+      .version("1.14.0")
+      .audience(SERVER)
+      .intConf
+      .checkValue(_ > 0, "must be positive")
+      .createWithDefault(10)
+
+  val ENGINE_POOL_ADAPTIVE_REPORT_INTERVAL: ConfigEntry[Long] =
+    buildConf("kyuubi.engine.pool.adaptive.report.interval")
+      .doc("For the ADAPTIVE engine pool select policy: how often a pooled engine reports its " +
+        "open sessions and active tasks to the discovery service.")
+      .version("1.14.0")
+      .timeConf
+      .checkValue(_ >= 1000, "Minimum 1 second")
+      .createWithDefault(Duration.ofSeconds(10).toMillis)
+
   val ENGINE_POOL_SELECT_POLICY: ConfigEntry[String] =
     buildConf("kyuubi.engine.pool.selectPolicy")
       .doc("The select policy of an engine from the corresponding engine pool engine for " +
         "a session. <ul>" +
         "<li>RANDOM - Randomly use the engine in the pool</li>" +
         "<li>POLLING - Polling use the engine in the pool</li>" +
+        "<li>ADAPTIVE - Use the least loaded running engine; when it has " +
+        s"`${ENGINE_POOL_ADAPTIVE_SESSION_THRESHOLD.key}` or more open sessions and the pool " +
+        "is not full, launch a new engine. The pool grows from one engine, and idle engines " +
+        "stop on their idle timeout. Only Spark engines report their load; other engine " +
+        "types fall back to RANDOM.</li>" +
         "</ul>")
       .version("1.7.0")
       .stringConf
       .transformToUpperCase
-      .checkValues(Set("RANDOM", "POLLING"))
+      .checkValues(Set("RANDOM", "POLLING", "ADAPTIVE"))
       .createWithDefault("RANDOM")
 
   val ENGINE_INITIALIZE_SQL: ConfigEntry[Seq[String]] =

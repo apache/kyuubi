@@ -22,7 +22,7 @@ import java.security.MessageDigest
 import java.util.concurrent.{Semaphore, TimeUnit}
 
 import scala.collection.JavaConverters._
-import scala.util.Random
+import scala.util.{Random, Try}
 
 import com.codahale.metrics.MetricRegistry
 import com.google.common.annotations.VisibleForTesting
@@ -41,7 +41,7 @@ import org.apache.kyuubi.engine.jdbc.JdbcProcessBuilder
 import org.apache.kyuubi.engine.spark.SparkProcessBuilder
 import org.apache.kyuubi.engine.trino.TrinoProcessBuilder
 import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_CLIENT_CLASS, HA_ENGINE_REF_ID, HA_NAMESPACE}
-import org.apache.kyuubi.ha.client.{DiscoveryClient, DiscoveryClientProvider, DiscoveryPaths, ServiceNodeInfo}
+import org.apache.kyuubi.ha.client.{DiscoveryClient, DiscoveryClientProvider, DiscoveryPaths, EngineLoad, ServiceNodeInfo}
 import org.apache.kyuubi.metrics.MetricsConstants.{ENGINE_FAIL, ENGINE_STARTUP_TIME, ENGINE_TIMEOUT, ENGINE_TOTAL}
 import org.apache.kyuubi.metrics.MetricsSystem
 import org.apache.kyuubi.operation.log.OperationLog
@@ -148,6 +148,12 @@ private[kyuubi] class EngineRef(
           DiscoveryClientProvider.withDiscoveryClient(conf) { client =>
             client.getAndIncrement(snPath)
           }
+        case "ADAPTIVE" if engineType == SPARK_SQL =>
+          adaptivePoolIndex(poolSize)
+        case "ADAPTIVE" =>
+          warn(s"ADAPTIVE engine pool select policy only supports $SPARK_SQL, " +
+            s"fallback to RANDOM for $engineType")
+          Random.nextInt(poolSize)
         case "RANDOM" =>
           Random.nextInt(poolSize)
       }
@@ -184,15 +190,37 @@ private[kyuubi] class EngineRef(
    *   /`serverSpace_version_SERVER_engineType`/`kyuubi server user`[/`subdomain`]
    */
   @VisibleForTesting
-  private[kyuubi] lazy val engineSpace: String = {
+  private[kyuubi] lazy val engineSpace: String = engineSpaceOf(subdomain)
+
+  private def engineSpaceOf(engineSubdomain: String): String = {
     val commonParent = s"${serverSpace}_${KYUUBI_VERSION}_${shareLevel}_$engineType"
     shareLevel match {
       case CONNECTION => DiscoveryPaths.makePath(commonParent, routingUser, engineRefId)
       case SERVER_LOCAL =>
-        DiscoveryPaths.makePath(commonParent, routingUser, s"${localHostAddr}_$subdomain")
-      case _ => DiscoveryPaths.makePath(commonParent, routingUser, subdomain)
+        DiscoveryPaths.makePath(commonParent, routingUser, s"${localHostAddr}_$engineSubdomain")
+      case _ => DiscoveryPaths.makePath(commonParent, routingUser, engineSubdomain)
     }
   }
+
+  /**
+   * Pool index for the ADAPTIVE select policy: an engine counts as running while its service
+   * node is registered, so a report left behind by an engine that died is ignored.
+   */
+  private def adaptivePoolIndex(poolSize: Int): Int =
+    DiscoveryClientProvider.withDiscoveryClient(conf) { client =>
+      val running = (0 until poolSize).flatMap { index =>
+        val space = engineSpaceOf(s"$clientPoolName-$index")
+        if (client.getServiceNodesInfo(space, silent = true).isEmpty) {
+          None
+        } else {
+          // No report yet (engine just started) or removed meanwhile: count the engine as idle.
+          val load = Try(client.getData(EngineLoad.path(space)))
+            .map(EngineLoad.decode).getOrElse(EngineLoad.UNKNOWN)
+          Some(index -> load)
+        }
+      }.toMap
+      EngineLoad.pick(poolSize, running, conf.get(ENGINE_POOL_ADAPTIVE_SESSION_THRESHOLD))
+    }
 
   /**
    * The distributed lock path used to ensure only once engine being created for non-CONNECTION
