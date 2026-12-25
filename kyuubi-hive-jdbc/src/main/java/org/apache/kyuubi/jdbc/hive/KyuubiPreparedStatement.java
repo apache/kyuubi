@@ -178,51 +178,13 @@ public class KyuubiPreparedStatement extends KyuubiStatement implements SQLPrepa
     this.parameters.put(parameterIndex, "" + x);
   }
 
-  private String replaceBackSlashSingleQuote(String x) {
-    // scrutinize escape pair, specifically, replace \' to '
-    StringBuffer newX = new StringBuffer();
-    for (int i = 0; i < x.length(); i++) {
-      char c = x.charAt(i);
-      if (c == '\\' && i < x.length() - 1) {
-        char c1 = x.charAt(i + 1);
-        if (c1 == '\'') {
-          newX.append(c1);
-        } else {
-          newX.append(c);
-          newX.append(c1);
-        }
-        i++;
-      } else {
-        newX.append(c);
-      }
-    }
-    return newX.toString();
-  }
-
-  private int countTrailingBackSlash(String x) {
-    if (x == null || x.isEmpty()) {
-      return 0;
-    }
-
-    int count = 0;
-    for (int i = x.length() - 1; i >= 0; i--) {
-      if (x.charAt(i) == '\\') {
-        count++;
-      } else {
-        break;
-      }
-    }
-    return count;
+  private String escapeString(String x) {
+    return x.replace("\\", "\\\\").replace("'", "\\'");
   }
 
   @Override
   public void setString(int parameterIndex, String x) throws SQLException {
-    x = replaceBackSlashSingleQuote(x);
-    x = x.replace("'", "\\'");
-    if ((countTrailingBackSlash(x) % 2) != 0) {
-      x = x + '\\';
-    }
-    this.parameters.put(parameterIndex, "'" + x + "'");
+    this.parameters.put(parameterIndex, "'" + escapeString(x) + "'");
   }
 
   @Override
