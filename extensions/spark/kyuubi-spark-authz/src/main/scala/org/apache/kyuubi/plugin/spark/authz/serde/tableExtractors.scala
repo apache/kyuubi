@@ -25,6 +25,7 @@ import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.{InternalRow, TableIdentifier}
 import org.apache.spark.sql.catalyst.catalog.CatalogTable
 import org.apache.spark.sql.catalyst.expressions.Expression
+import org.apache.spark.sql.catalyst.parser.ParseException
 import org.apache.spark.sql.catalyst.plans.logical.{LogicalPlan, SubqueryAlias}
 import org.apache.spark.sql.connector.catalog.{Identifier, Table => V2Table}
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation
@@ -200,9 +201,28 @@ class StringTableExtractor extends TableExtractor {
 class ExpressionSeqTableExtractor extends TableExtractor {
   override def apply(spark: SparkSession, v1: AnyRef): Option[Table] = {
     val expressions = v1.asInstanceOf[Seq[Expression]]
-    // Iceberg will rearrange the parameters according to the parameter order
-    // defined in the procedure, where the table parameters are currently always the first.
-    lookupExtractor[StringTableExtractor].apply(spark, expressions.head.toString())
+    // Iceberg and Paimon reorder procedure arguments so the table argument comes first, and
+    // resolve it with `parseMultipartIdentifier`. Non-identifier patterns (such as Paimon's
+    // `'db.*'`) fall back to plain '.' splitting without dropping the privilege object.
+    expressions.headOption.map { expression =>
+      val rawTable = expression.toString()
+      def toTable(parts: Seq[String], formatNamespace: Seq[String] => String): Table =
+        parts match {
+          case Seq() => Table(None, None, rawTable, None)
+          case Seq(table) => Table(None, None, table, None)
+          case Seq(database, table) =>
+            Table(None, Some(formatNamespace(Seq(database))), table, None)
+          case Seq(catalog, rest @ _*) =>
+            Table(Some(catalog), Some(formatNamespace(rest.init)), rest.last, None)
+        }
+      try {
+        val parts = spark.sessionState.sqlParser.parseMultipartIdentifier(rawTable).toSeq
+        toTable(parts, quote)
+      } catch {
+        case _: ParseException =>
+          toTable(rawTable.split("\\.").toSeq, _.mkString("."))
+      }
+    }
   }
 }
 
