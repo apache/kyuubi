@@ -20,7 +20,6 @@ package org.apache.spark.kyuubi
 import scala.util.matching.Regex
 
 import org.apache.spark.SparkConf
-import org.apache.spark.internal.config.SECRET_REDACTION_PATTERN
 import org.apache.spark.util.Utils
 
 import org.apache.kyuubi.Logging
@@ -37,11 +36,6 @@ object SparkUtilsHelper extends Logging {
    */
   def redact(regex: Option[Regex], text: String): String = {
     Utils.redact(regex, text)
-  }
-
-  /** Read the pattern from SparkConf, since merged settings can shadow it. */
-  def redact(conf: SparkConf, settings: Map[String, String]): Map[String, String] = {
-    Utils.redact(Some(conf.get(SECRET_REDACTION_PATTERN)), settings.toSeq).toMap
   }
 
   private val readOnlySparkConfCls = DynClasses.builder()

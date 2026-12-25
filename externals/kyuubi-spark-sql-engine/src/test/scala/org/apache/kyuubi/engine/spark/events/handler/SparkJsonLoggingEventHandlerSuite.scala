@@ -18,9 +18,7 @@
 package org.apache.kyuubi.engine.spark.events.handler
 
 import java.nio.file.Paths
-import java.util.UUID
 
-import org.apache.spark.kyuubi.SparkUtilsHelper
 import org.scalatest.time.SpanSugar._
 
 import org.apache.kyuubi.{TestUtils, Utils}
@@ -31,66 +29,26 @@ import org.apache.kyuubi.events.EventLoggerType._
 import org.apache.kyuubi.events.JsonProtocol
 import org.apache.kyuubi.operation.{HiveJDBCTestHelper, OperationHandle}
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TExecuteStatementReq
-import org.apache.kyuubi.util.command.CommandLineUtils.REDACTION_REPLACEMENT_TEXT
 
 class SparkJsonLoggingEventHandlerSuite extends WithSparkSQLEngine with HiveJDBCTestHelper {
 
-  private val marker = UUID.randomUUID().toString
   private val logRoot = "file://" + Utils.createTempDir().toString
 
   override def withKyuubiConf: Map[String, String] = Map(
     KyuubiConf.ENGINE_SPARK_EVENT_LOGGERS.key -> s"$JSON",
     KyuubiConf.ENGINE_EVENT_JSON_LOG_PATH.key -> logRoot,
-    "spark.test.password" -> marker,
-    "kyuubi.test.description" -> s"token=$marker",
     "spark.eventLog.enabled" -> "true",
     "spark.eventLog.dir" -> logRoot)
 
   override protected def jdbcUrl: String = getJdbcUrl
-
-  test("redaction uses the active Spark configuration even when settings contain another regex") {
-    val sparkConf = spark.sparkContext.getConf
-    val regexKey = "spark.redaction.regex"
-    sparkConf.set(regexKey, sparkConf.get(regexKey) + "|private[.]option")
-    val settings = Map(
-      regexKey -> "password",
-      "spark.test.private.option" -> marker,
-      "kyuubi.ha.zookeeper.auth.digest" -> marker)
-
-    val redacted = SparkUtilsHelper.redact(sparkConf, settings)
-    assert(redacted("spark.test.private.option") === REDACTION_REPLACEMENT_TEXT)
-    assert(redacted("kyuubi.ha.zookeeper.auth.digest") === REDACTION_REPLACEMENT_TEXT)
-  }
-
-  test("EngineEvent can be logged when the dynamic allocation flag is redacted") {
-    val event = EngineEvent(engine)
-    def summary(enabled: String): String = event.copy(settings = Map(
-      "spark.dynamicAllocation.enabled" -> enabled,
-      "spark.dynamicAllocation.maxExecutors" -> "10",
-      "spark.executor.instances" -> "2")).toString
-
-    assert(summary("true").contains("maxNum: 10"))
-    assert(summary("false").contains("maxNum: 2"))
-    assert(summary(REDACTION_REPLACEMENT_TEXT).contains("maxNum: 2"))
-  }
 
   test("round-trip for event logging service") {
     val sessionEventPath = Paths.get(logRoot, "session")
     val engineEvents = TestUtils.readEventLines(
       logRoot,
       s"engine/day=*/${KyuubiSparkUtil.engineId}.json")
-    assert(engineEvents.nonEmpty)
-    engineEvents.foreach { json =>
-      val containsMarker = json.contains(marker)
-      assert(!containsMarker, "EngineEvent JSON contains a sensitive marker")
-      val event = JsonProtocol.jsonToEvent(json, classOf[EngineEvent]).asInstanceOf[EngineEvent]
-      assert(event.settings("spark.test.password") === REDACTION_REPLACEMENT_TEXT)
-      assert(event.settings("kyuubi.test.description") === REDACTION_REPLACEMENT_TEXT)
-      assert(event.settings("spark.eventLog.enabled") === "true")
-    }
-    assert(spark.sparkContext.getConf.get("spark.test.password") === marker)
-    assert(kyuubiConf.getOption("kyuubi.test.description").contains(s"token=$marker"))
-
+    val readEvent = JsonProtocol.jsonToEvent(engineEvents.head, classOf[EngineEvent])
+    assert(readEvent.isInstanceOf[EngineEvent])
     withJdbcStatement() { statement =>
       val table = Paths.get(logRoot, "engine")
       val resultSet = statement.executeQuery(s"SELECT * FROM `json`.`$table`")

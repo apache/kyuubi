@@ -19,7 +19,6 @@ package org.apache.kyuubi.engine.spark.events
 
 import java.util.Date
 
-import org.apache.spark.kyuubi.SparkUtilsHelper
 import org.apache.spark.scheduler.SparkListenerEvent
 
 import org.apache.kyuubi.Utils
@@ -41,7 +40,7 @@ import org.apache.kyuubi.service.ServiceState
  * @param endTime end time
  * @param state the engine state
  * @param diagnostic caught exceptions if any
- * @param settings Spark and Kyuubi configurations with sensitive values redacted
+ * @param settings collection of all configurations of spark and kyuubi
  */
 case class EngineEvent(
     applicationId: String,
@@ -68,8 +67,7 @@ case class EngineEvent(
     val driverMemory = settings.getOrElse("spark.driver.memory", "1g")
     val executorCore = settings.getOrElse("spark.executor.cores", 2)
     val executorMemory = settings.getOrElse("spark.executor.memory", "1g")
-    // A custom redaction pattern may have masked this boolean setting.
-    val dae = settings.get("spark.dynamicAllocation.enabled").exists(_.equalsIgnoreCase("true"))
+    val dae = settings.getOrElse("spark.dynamicAllocation.enabled", "false").toBoolean
     val maxExecutors =
       if (dae) {
         settings.getOrElse("spark.dynamicAllocation.maxExecutors", Int.MaxValue)
@@ -100,8 +98,7 @@ object EngineEvent {
 
   def apply(engine: SparkSQLEngine): EngineEvent = {
     val sc = engine.spark.sparkContext
-    val sparkConf = sc.getConf
-    val webUrl = sparkConf.getOption(
+    val webUrl = sc.getConf.getOption(
       "spark.org.apache.hadoop.yarn.server.webproxy.amfilter.AmIpFilter.param.PROXY_URI_BASES")
       .orElse(sc.uiWebUrl).getOrElse("")
     val connectionUrl =
@@ -110,8 +107,6 @@ object EngineEvent {
       } else {
         engine.frontendServices.head.connectionUrl
       }
-    // Spark does not redact the payload of custom listener events.
-    val settings = sparkConf.getAll.toMap ++ engine.getConf.getAll
     new EngineEvent(
       sc.applicationId,
       sc.applicationAttemptId,
@@ -126,6 +121,6 @@ object EngineEvent {
       endTime = -1L,
       state = engine.getServiceState.id,
       diagnostic = "",
-      SparkUtilsHelper.redact(sparkConf, settings))
+      sc.getConf.getAll.toMap ++ engine.getConf.getAll)
   }
 }
