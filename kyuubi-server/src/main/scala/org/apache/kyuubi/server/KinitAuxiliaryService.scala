@@ -69,7 +69,10 @@ class KinitAuxiliaryService() extends AbstractService("KinitAuxiliaryService") {
               System.exit(-1)
             }
             kinitAttempts += 1
-            executor.submit(this)
+            val retryInterval = math.min(kinitInterval, KinitAuxiliaryService.MAX_RETRY_INTERVAL)
+            warn(s"Failed to ${commands.mkString(" ")}, retry $kinitAttempts/$kinitMaxAttempts" +
+              s" in $retryInterval ms")
+            executor.schedule(this, retryInterval, TimeUnit.MILLISECONDS)
           }
         }
       }
@@ -93,4 +96,9 @@ class KinitAuxiliaryService() extends AbstractService("KinitAuxiliaryService") {
       case _: InterruptedException =>
     }
   }
+}
+
+object KinitAuxiliaryService {
+  // Upper bound of the delay between retries, the renewal interval can be hours long
+  private val MAX_RETRY_INTERVAL: Long = TimeUnit.MINUTES.toMillis(1)
 }
