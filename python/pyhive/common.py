@@ -193,17 +193,43 @@ class DBAPICursor(with_metaclass(abc.ABCMeta, object)):
 
 
 class DBAPITypeObject(object):
-    # Taken from http://www.python.org/dev/peps/pep-0249/#implementation-hints
-    def __init__(self, *values):
-        self.values = values
+    """Match the type codes returned by cursor.description (PEP 249)."""
 
-    def __cmp__(self, other):
-        if other in self.values:
-            return 0
-        if other < self.values:
-            return 1
-        else:
-            return -1
+    def __init__(self, *values):
+        # The drivers pass a list of codes, while PEP 249 uses positional codes.
+        if len(values) == 1 and isinstance(values[0], list):
+            values = tuple(values[0])
+        # Repeating one code should not make a type object unhashable.
+        if len(values) > 1 and values.count(values[0]) == len(values):
+            values = values[:1]
+        self._values = values
+
+    @property
+    def values(self):
+        return self._values
+
+    def __setstate__(self, state):
+        # Older pickles store the original constructor arguments in 'values'.
+        if 'values' in state:
+            self.__init__(*state.pop('values'))
+        self.__dict__.update(state)
+
+    def __eq__(self, other):
+        if isinstance(other, DBAPITypeObject):
+            return self.values == other.values
+        return other in self.values
+
+    def __ne__(self, other):
+        # Python 2 does not derive != from __eq__.
+        return not self.__eq__(other)
+
+    def __hash__(self):
+        if not self.values:
+            return hash(())
+        # A single hash cannot match multiple distinct type codes.
+        if len(self.values) > 1:
+            raise TypeError("Cannot hash a type object matching multiple codes")
+        return hash(self.values[0])
 
 
 class ParamEscaper(object):
