@@ -68,13 +68,7 @@ Hadoop Credentials Manager is initialized when Kyuubi server starts.
 
 ### Credentials Renewal
 
-|                  Key                  | Default |                                                                   Meaning                                                                    |   Type   | Since |
-|---------------------------------------|---------|----------------------------------------------------------------------------------------------------------------------------------------------|----------|-------|
-| kyuubi.credentials.hadoopfs.enabled   | `true`  | Whether to renew Hadoop filesystem delegation tokens                                                                                         | boolean  | 1.4.0 |
-| kyuubi.credentials.hadoopfs.uris      |         | Extra Hadoop filesystem URIs for which to request delegation tokens. The filesystem that hosts fs.defaultFS does not need to be listed here. | seq      | 1.4.0 |
-| kyuubi.credentials.hive.enabled       | `true`  | Whether to renew Hive metastore delegation token                                                                                             | boolean  | 1.4.0 |
-| kyuubi.credentials.renewal.interval   | `PT1H`  | How often Kyuubi renews one user's delegation tokens                                                                                         | duration | 1.4.0 |
-| kyuubi.credentials.renewal.retry.wait | `PT1M`  | How long to wait before retrying to fetch new credentials after a failure.                                                                   | duration | 1.4.0 |
+The related configurations can be found at [Credentials Configurations](../configuration/settings.md#credentials).
 
 ### Required Security Configs
 

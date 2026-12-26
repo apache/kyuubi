@@ -69,12 +69,7 @@ They are valid for relatively short period. So, we always need to refresh it for
 
 ## Configurations
 
-|            Key            |    Default    |                                                     Meaning                                                     | Since |
-|---------------------------|---------------|-----------------------------------------------------------------------------------------------------------------|-------|
-| kyuubi.kinit.principal    | `<undefined>` | Name of the Kerberos principal.                                                                                 | 1.0.0 |
-| kyuubi.kinit.keytab       | `<undefined>` | Location of Kyuubi server's keytab.                                                                             | 1.0.0 |
-| kyuubi.kinit.interval     | `PT1H`        | How often will Kyuubi server run `kinit -kt [keytab] [principal]` to renew the local Kerberos credentials cache | 1.0.0 |
-| kyuubi.kinit.max.attempts | `10`          | How many times will `kinit` process retry                                                                       | 1.0.0 |
+The related configurations can be found at [Kinit Configurations](../configuration/settings.md#kinit).
 
 When working with a Kerberos-enabled Hadoop cluster, we should ensure that `hadoop.security.authentication`
 is set to `KERBEROS` in `$HADOOP_CONF_DIR/core-site.xml` or `$KYUUBI_HOME/conf/kyuubi-defaults.conf`.
