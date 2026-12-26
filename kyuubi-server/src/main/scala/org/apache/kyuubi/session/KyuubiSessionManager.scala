@@ -77,10 +77,14 @@ class KyuubiSessionManager private (name: String) extends SessionManager(name) {
     this.conf = conf
     if (conf.isRESTEnabled) metadataManager = Some(new MetadataManager())
     applicationManager = new KyuubiApplicationManager(metadataManager)
-    addService(applicationManager)
     addService(credentialsManager)
     addService(tempFileService)
+    // Services initialize and start in the order they are added, and stop in reverse. Add the
+    // application manager after the metadata manager, so the metadata store exists before the
+    // Kubernetes informers deliver events for existing engine pods, and stays open until they
+    // have stopped.
     metadataManager.foreach(addService)
+    addService(applicationManager)
     initSessionLimiter(conf)
     initEngineStartupProcessSemaphore(conf)
     super.initialize(conf)
