@@ -263,6 +263,9 @@ public class KyuubiQueryResultSet extends KyuubiBaseResultSet {
 
   @Override
   public void close() throws SQLException {
+    if (isClosed) {
+      return;
+    }
     if (this.statement != null && (this.statement instanceof KyuubiStatement)) {
       KyuubiStatement s = (KyuubiStatement) this.statement;
       s.closeClientOperation();

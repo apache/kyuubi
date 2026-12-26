@@ -292,6 +292,9 @@ public class KyuubiArrowQueryResultSet extends KyuubiArrowBasedResultSet {
 
   @Override
   public void close() throws SQLException {
+    if (isClosed) {
+      return;
+    }
     super.close();
     if (this.statement != null && (this.statement instanceof KyuubiStatement)) {
       KyuubiStatement s = (KyuubiStatement) this.statement;
