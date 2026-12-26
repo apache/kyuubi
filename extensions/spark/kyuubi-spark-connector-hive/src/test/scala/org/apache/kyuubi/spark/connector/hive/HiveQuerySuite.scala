@@ -17,6 +17,8 @@
 
 package org.apache.kyuubi.spark.connector.hive
 
+import scala.collection.JavaConverters._
+
 import org.apache.spark.sql.{AnalysisException, Row, SparkSession}
 import org.apache.spark.sql.types.{DataTypes, StructField, StructType}
 
@@ -236,6 +238,36 @@ class HiveQuerySuite extends KyuubiHiveTest {
 
         checkQueryResult(s"select * from $table", spark, Array(Row.apply("yi", "2022", "08")))
         checkQueryResult(s"select count(*) as c from $table", spark, Array(Row.apply(1)))
+      }
+    }
+  }
+
+  test("Writer should not pollute the Hadoop conf shared by the catalog") {
+    // Give the write a codec other than the one held by the catalog, so that a write touching the
+    // shared conf is observable as a changed value.
+    withSparkSession(Map("spark.sql.parquet.compression.codec" -> "gzip")) { spark =>
+      val catalog = spark.sessionState.catalogManager
+        .catalog(catalogName).asInstanceOf[HiveTableCatalog]
+      def catalogHadoopConf: Map[String, String] = {
+        catalog.hadoopConfiguration().iterator().asScala.map(e => e.getKey -> e.getValue).toMap
+      }
+      val table = "hive.default.hadoopconf_write_test"
+      withTempNonPartitionedTable(spark, table) {
+        catalog.hadoopConfiguration().set("parquet.compression", "snappy")
+        val hadoopConfBeforeWrite = catalogHadoopConf
+
+        spark.sql(
+          s"""
+             | INSERT OVERWRITE
+             | $table
+             | VALUES("kyuubi", "2026-12-31")
+             |""".stripMargin).collect()
+
+        val hadoopConfAfterWrite = catalogHadoopConf
+        val changedKeys = hadoopConfAfterWrite.keySet.union(hadoopConfBeforeWrite.keySet)
+          .filter(key => hadoopConfAfterWrite.get(key) != hadoopConfBeforeWrite.get(key))
+        assert(changedKeys.isEmpty)
+        checkQueryResult(s"select * from $table", spark, Array(Row.apply("kyuubi", "2026-12-31")))
       }
     }
   }
