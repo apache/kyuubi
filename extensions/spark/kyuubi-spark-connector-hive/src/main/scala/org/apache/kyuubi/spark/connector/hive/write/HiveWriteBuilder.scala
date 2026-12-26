@@ -17,12 +17,15 @@
 
 package org.apache.kyuubi.spark.connector.hive.write
 
-import org.apache.spark.sql.SparkSession
-import org.apache.spark.sql.catalyst.catalog.CatalogTable
-import org.apache.spark.sql.connector.write._
-import org.apache.spark.sql.sources.Filter
+import java.util.Locale
 
-import org.apache.kyuubi.spark.connector.hive.HiveTableCatalog
+import org.apache.spark.sql.SparkSession
+import org.apache.spark.sql.catalyst.catalog.{CatalogTable, ExternalCatalogUtils}
+import org.apache.spark.sql.catalyst.catalog.CatalogTypes.TablePartitionSpec
+import org.apache.spark.sql.connector.write._
+import org.apache.spark.sql.sources.{AlwaysTrue, EqualNullSafe, Filter}
+
+import org.apache.kyuubi.spark.connector.hive.{HiveTableCatalog, KyuubiHiveConnectorException}
 
 case class HiveWriteBuilder(
     sparkSession: SparkSession,
@@ -32,6 +35,7 @@ case class HiveWriteBuilder(
   with SupportsDynamicOverwrite {
 
   private var forceOverwrite = false
+  private var overwriteSpec: Option[TablePartitionSpec] = None
   private val parts = catalogTable.partitionColumnNames
 
   override def build(): Write = {
@@ -41,15 +45,40 @@ case class HiveWriteBuilder(
       info,
       hiveTableCatalog,
       forceOverwrite,
-      dynamicPartitionSpec())
+      dynamicPartitionSpec(),
+      overwriteSpec)
   }
 
+  // Spark uses null-safe equality for each static key in INSERT OVERWRITE ... PARTITION.
+  // Hive Load cannot replace individual rows within a partition.
+  private def partitionSpec(filters: Array[Filter]): Option[TablePartitionSpec] = {
+    if (filters.length == 1 && filters.head == AlwaysTrue) return Some(Map.empty)
+    if (parts.isEmpty || filters.isEmpty) return None
+
+    val resolver = sparkSession.sessionState.conf.resolver
+    val spec = filters.collect {
+      case EqualNullSafe(key, value) if parts.exists(resolver(_, key)) =>
+        val partValue = Option(value).map(_.toString).filter(_.nonEmpty)
+        key.toLowerCase(Locale.ROOT) ->
+          partValue.getOrElse(ExternalCatalogUtils.DEFAULT_PARTITION_NAME)
+    }.toMap
+    if (spec.size == filters.length) Some(spec) else None
+  }
+
+  override def canOverwrite(filters: Array[Filter]): Boolean = partitionSpec(filters).isDefined
+
   override def overwrite(filters: Array[Filter]): WriteBuilder = {
+    val spec = partitionSpec(filters)
+    if (spec.isEmpty) {
+      throw KyuubiHiveConnectorException("Hive does not support overwrite by this expression.")
+    }
+    overwriteSpec = spec
     forceOverwrite = true
     this
   }
 
   override def overwriteDynamicPartitions(): WriteBuilder = {
+    overwriteSpec = None
     forceOverwrite = true
     this
   }

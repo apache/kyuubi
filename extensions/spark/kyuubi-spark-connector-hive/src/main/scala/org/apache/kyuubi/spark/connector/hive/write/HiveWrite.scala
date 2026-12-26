@@ -52,7 +52,8 @@ case class HiveWrite(
     info: LogicalWriteInfo,
     hiveTableCatalog: HiveTableCatalog,
     forceOverwrite: Boolean,
-    dynamicPartition: Map[String, Option[String]])
+    dynamicPartition: Map[String, Option[String]],
+    overwriteSpec: Option[TablePartitionSpec])
   extends RequiresDistributionAndOrdering with Logging {
 
   private val options = info.options()
@@ -138,7 +139,8 @@ case class HiveWrite(
       new FileBatchWrite(job, description, committer),
       externalCatalog,
       description,
-      committer)
+      committer,
+      overwriteSpec)
   }
 
   private def createWriteJobDescription(
