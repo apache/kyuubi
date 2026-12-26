@@ -146,6 +146,11 @@ Configs are `ConfigEntry` instances in `KyuubiConf` or per-engine config classes
 - Reuse `fallbackConf` to share defaults across frontends; do not copy identical entries.
 - After any entry change, run `dev/gen/gen_all_config_docs.sh` and commit the diff.
 
+## Documentation
+
+- Follow the [Documentation Style Guide](docs/contributing/doc/style.md) when writing or reviewing files in `docs/`.
+- For documentation reviews, use its "Review with AI" section.
+
 ## Testing
 
 - Tests ship in the same PR as the feature. "Tests will follow" is rejected.
