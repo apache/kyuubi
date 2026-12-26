@@ -104,7 +104,9 @@ case class HiveWrite(
   }
 
   override def toBatch: BatchWrite = {
-    val tmpLocation = HiveWriteHelper.getExternalTmpPath(externalCatalog, hadoopConf, tableLocation)
+    val stagingPaths =
+      HiveWriteHelper.getStagingPaths(externalCatalog, hadoopConf, tableLocation)
+    val tmpLocation = stagingPaths.externalTmpPath
 
     val fileSinkConf = new FileSinkDesc(tmpLocation, tableDesc, false)
     handleCompression(fileSinkConf, hadoopConf)
@@ -131,7 +133,7 @@ case class HiveWrite(
       sparkSession,
       table,
       hiveTableCatalog,
-      Some(tmpLocation),
+      stagingPaths,
       dynamicPartition,
       forceOverwrite,
       hadoopConf,

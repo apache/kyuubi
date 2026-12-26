@@ -45,10 +45,17 @@ object HiveWriteHelper extends Logging {
 
   private val hiveScratchDir = "hive.exec.scratchdir"
 
-  def getExternalTmpPath(
+  /**
+   * The staging directory owned by one write and the path written to. With Hive 1.1 and later
+   * the written path is a child of the staging directory, with older Hive versions the staging
+   * directory is written to directly.
+   */
+  case class HiveStagingPaths(stagingDir: Path, externalTmpPath: Path)
+
+  def getStagingPaths(
       externalCatalog: ExternalCatalogWithListener,
       hadoopConf: Configuration,
-      path: Path): Path = {
+      path: Path): HiveStagingPaths = {
 
     // Before Hive 1.1, when inserting into a table, Hive will create the staging directory under
     // a common scratch directory. After the writing is finished, Hive will simply empty the table
@@ -65,9 +72,12 @@ object HiveWriteHelper extends Logging {
     val scratchDir = hadoopConf.get(hiveScratchDir, "/tmp/hive")
 
     if (hiveVersion < "1.1") {
-      oldVersionExternalTempPath(path, hadoopConf, scratchDir)
+      val dir = oldVersionExternalTempPath(path, hadoopConf, scratchDir)
+      HiveStagingPaths(stagingDir = dir, externalTmpPath = dir)
     } else {
-      newVersionExternalTempPath(path, hadoopConf, stagingDir)
+      val dir = newVersionStagingDir(path, hadoopConf, stagingDir)
+      // Match Hive's external temporary path naming convention (-ext-10000).
+      HiveStagingPaths(stagingDir = dir, externalTmpPath = new Path(dir, "-ext-10000"))
     }
   }
 
@@ -105,15 +115,15 @@ object HiveWriteHelper extends Logging {
   }
 
   // Mostly copied from Context.java#getExternalTmpPath of Hive 1.2
-  private def newVersionExternalTempPath(
+  private def newVersionStagingDir(
       path: Path,
       hadoopConf: Configuration,
       stagingDir: String): Path = {
     val extURI: URI = path.toUri
     if (extURI.getScheme == "viewfs") {
-      new Path(getStagingDir(path, hadoopConf, stagingDir), "-ext-10000") // Hive uses 10000
+      getStagingDir(path, hadoopConf, stagingDir)
     } else {
-      new Path(getExternalScratchDir(extURI, hadoopConf, stagingDir), "-ext-10000")
+      getExternalScratchDir(extURI, hadoopConf, stagingDir)
     }
   }
 
