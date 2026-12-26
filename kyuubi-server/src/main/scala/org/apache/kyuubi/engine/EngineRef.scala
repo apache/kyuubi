@@ -223,13 +223,15 @@ private[kyuubi] class EngineRef(
 
   private def create(
       discoveryClient: DiscoveryClient,
-      extraEngineLog: Option[OperationLog]): (String, Int) = tryWithLock(discoveryClient) {
+      extraEngineLog: Option[OperationLog],
+      beforeLaunch: KyuubiConf => Unit): (String, Int) = tryWithLock(discoveryClient) {
     // Get the engine address ahead if another process has succeeded
     var engineRef = discoveryClient.getServerHost(engineSpace)
     if (engineRef.nonEmpty) return engineRef.get
 
     conf.set(HA_NAMESPACE, engineSpace)
     conf.set(HA_ENGINE_REF_ID, engineRefId)
+    beforeLaunch(conf)
     val started = System.currentTimeMillis()
     conf.set(KYUUBI_ENGINE_SUBMIT_TIME_KEY, String.valueOf(started))
     builder = engineType match {
@@ -367,14 +369,17 @@ private[kyuubi] class EngineRef(
    *
    * @param discoveryClient the zookeeper client to get or create engine instance
    * @param extraEngineLog the launch engine operation log, used to inject engine log into it
+   * @param beforeLaunch called with the conf of the engine, under the lock of its engine space,
+   *                     only when there is no engine to get and a new one is launched
    * @return engine host and port
    */
   def getOrCreate(
       discoveryClient: DiscoveryClient,
-      extraEngineLog: Option[OperationLog] = None): (String, Int) = {
+      extraEngineLog: Option[OperationLog] = None,
+      beforeLaunch: KyuubiConf => Unit = _ => ()): (String, Int) = {
     discoveryClient.getServerHost(engineSpace)
       .getOrElse {
-        create(discoveryClient, extraEngineLog)
+        create(discoveryClient, extraEngineLog, beforeLaunch)
       }
   }
 

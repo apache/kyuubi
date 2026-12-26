@@ -28,8 +28,8 @@ import org.testcontainers.DockerClientFactory
 
 import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.ha.HighAvailabilityConf.{HA_ADDRESSES, HA_CLIENT_CLASS}
+import org.apache.kyuubi.ha.client.{DiscoveryClientProvider, DiscoveryClientTests}
 import org.apache.kyuubi.ha.client.DiscoveryClientProvider.withDiscoveryClient
-import org.apache.kyuubi.ha.client.DiscoveryClientTests
 import org.apache.kyuubi.service.NoopTBinaryFrontendServer
 
 class EtcdDiscoveryClientSuite extends DiscoveryClientTests {
@@ -75,6 +75,17 @@ class EtcdDiscoveryClientSuite extends DiscoveryClientTests {
       super.test(testName, testTags: _*)(testFun)
     }
     // skip test
+  }
+
+  test("etcd test: an ephemeral node is a plain key that is gone with its client") {
+    val path = "/kyuubi_ephemeral/user/default/ref"
+    val client = DiscoveryClientProvider.createDiscoveryClient(conf)
+    client.createClient()
+    client.createEphemeralNode(path, "first".getBytes(StandardCharsets.UTF_8), Seq("digest:a:b"))
+    withDiscoveryClient(conf) { discoveryClient =>
+      assert(new String(discoveryClient.getData(path), StandardCharsets.UTF_8) == "first")
+    }
+    client.closeClient()
   }
 
   test("etcd test: set, get and delete") {
