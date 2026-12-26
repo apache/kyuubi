@@ -7,6 +7,8 @@
 # Hence this code is required for the fallback to work.
  
 
+import struct
+from puresasl import QOP
 from puresasl.client import SASLClient, SASLError
 from contextlib import contextmanager
 
@@ -36,13 +38,23 @@ class PureSASLClient(SASLClient):
 
     def encode(self, incoming):
         with error_catcher(self):
-            return True, self.unwrap(incoming)
+            wrapped = self.wrap(incoming)
+            if self.qop in (QOP.AUTH_INT, QOP.AUTH_CONF):
+                return True, struct.pack(">I", len(wrapped)) + wrapped
+            return True, wrapped
         # else
         return False, None
 
     def decode(self, outgoing):
         with error_catcher(self):
-            return True, self.wrap(outgoing)
+            if self.qop in (QOP.AUTH_INT, QOP.AUTH_CONF):
+                if len(outgoing) < 4:
+                    raise ValueError("Invalid SASL frame: missing 4-byte length prefix")
+                length = struct.unpack(">I", outgoing[:4])[0]
+                if len(outgoing) - 4 < length:
+                    raise ValueError("Invalid SASL frame: truncated payload")
+                return True, self.unwrap(outgoing[4 : 4 + length])
+            return True, self.unwrap(outgoing)
         # else
         return False, None
 
