@@ -336,8 +336,10 @@ class Connection(object):
     def close(self):
         """Close the underlying session and Thrift transport"""
         req = ttypes.TCloseSessionReq(sessionHandle=self._sessionHandle)
-        response = self._client.CloseSession(req)
-        self._transport.close()
+        try:
+            response = self._client.CloseSession(req)
+        finally:
+            self._transport.close()
         _check_status(response)
 
     def commit(self):
