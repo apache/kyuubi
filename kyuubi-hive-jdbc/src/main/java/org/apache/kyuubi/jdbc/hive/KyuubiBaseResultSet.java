@@ -20,6 +20,7 @@ package org.apache.kyuubi.jdbc.hive;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.MathContext;
 import java.nio.charset.StandardCharsets;
 import java.sql.*;
@@ -146,13 +147,29 @@ public abstract class KyuubiBaseResultSet implements SQLResultSet {
       return (Boolean) obj;
     }
     if (obj instanceof Number) {
-      return ((Number) obj).intValue() != 0;
+      return isNonZero((Number) obj);
     }
     if (obj instanceof String) {
       return !"0".equals(obj);
     }
     throw new KyuubiSQLException(
         "Illegal conversion to boolean from column " + columnIndex + " [" + obj + "]");
+  }
+
+  static boolean isNonZero(Number value) {
+    if (value instanceof Byte
+        || value instanceof Short
+        || value instanceof Integer
+        || value instanceof Long) {
+      return value.longValue() != 0;
+    }
+    if (value instanceof BigInteger) {
+      return ((BigInteger) value).signum() != 0;
+    }
+    if (value instanceof BigDecimal) {
+      return ((BigDecimal) value).signum() != 0;
+    }
+    return value.doubleValue() != 0.0;
   }
 
   /**

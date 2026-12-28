@@ -140,7 +140,7 @@ public abstract class KyuubiArrowBasedResultSet implements SQLResultSet {
     } else if (obj == null) {
       return false;
     } else if (obj instanceof Number) {
-      return ((Number) obj).intValue() != 0;
+      return KyuubiBaseResultSet.isNonZero((Number) obj);
     } else if (obj instanceof String) {
       return !obj.equals("0");
     }
