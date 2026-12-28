@@ -570,7 +570,9 @@ object SparkCatalogUtils extends Logging {
           attempt(tc.loadTable(ident).schema) match {
             case Success(schema) =>
               schema.zipWithIndex.filter(f => columnPattern.matcher(f._1.name).matches())
-                .map { case (f, i) => toColumnResult(tc.name(), namespace, tableName, f, i) }
+                .map { case (f, i) =>
+                  toColumnResult(tc.name(), namespace, tableName, f, i + 1)
+                }
             case Failure(e) =>
               warn(s"Failed to load table $ident for the columns", e)
               Seq.empty
@@ -661,7 +663,7 @@ object SparkCatalogUtils extends Logging {
           viewInfo.tableMeta.schema.zipWithIndex
             .filter(f => columnPattern.matcher(f._1.name).matches())
             .map { case (f, i) =>
-              toColumnResult(SparkCatalogUtils.SESSION_CATALOG, globalTmpDb, v, f, i)
+              toColumnResult(SparkCatalogUtils.SESSION_CATALOG, globalTmpDb, v, f, i + 1)
             }
         }
       }.flatten
@@ -681,7 +683,7 @@ object SparkCatalogUtils extends Logging {
           viewInfo.tableMeta.schema.zipWithIndex
             .filter(f => columnPattern.matcher(f._1.name).matches())
             .map { case (f, i) =>
-              toColumnResult(SparkCatalogUtils.SESSION_CATALOG, null, v.table, f, i)
+              toColumnResult(SparkCatalogUtils.SESSION_CATALOG, null, v.table, f, i + 1)
             }
         }
       }

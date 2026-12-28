@@ -224,7 +224,7 @@ class SparkOperationSuite extends WithSparkSQLEngine with HiveMetadataTests with
 
           assert(rowSet.getInt(NULLABLE) === 1)
           assert(rowSet.getString(REMARKS) === pos.toString)
-          assert(rowSet.getInt(ORDINAL_POSITION) === pos)
+          assert(rowSet.getInt(ORDINAL_POSITION) === pos + 1)
           assert(rowSet.getString(IS_NULLABLE) === "YES")
           assert(rowSet.getString(IS_AUTO_INCREMENT) === "NO")
           pos += 1
@@ -332,10 +332,37 @@ class SparkOperationSuite extends WithSparkSQLEngine with HiveMetadataTests with
       assert(rowSet.getInt(NUM_PREC_RADIX) === 0)
       assert(rowSet.getInt(NULLABLE) === 0)
       assert(rowSet.getString(REMARKS) === "")
-      assert(rowSet.getInt(ORDINAL_POSITION) === 0)
+      assert(rowSet.getInt(ORDINAL_POSITION) === 1)
       assert(rowSet.getString(IS_NULLABLE) === "YES")
       assert(rowSet.getString(IS_AUTO_INCREMENT) === "NO")
       assert(!rowSet.next())
+    }
+  }
+
+  test("get columns operation should return one-based ordinal positions after filtering") {
+    val viewName = "view_ordinal_position"
+    withJdbcStatement(viewName) { statement =>
+      statement.execute(
+        s"CREATE TEMP VIEW $viewName AS SELECT 11 AS firstcol, 22 AS secondcol, 33 AS lastcol")
+      val data = statement.getConnection.getMetaData
+
+      val all = data.getColumns("spark_catalog", defaultSchema, viewName, "%")
+      val positions = Seq("firstcol" -> 1, "secondcol" -> 2, "lastcol" -> 3)
+      positions.foreach { case (column, position) =>
+        assert(all.next())
+        assert(all.getString(COLUMN_NAME) === column)
+        assert(all.getInt(ORDINAL_POSITION) === position)
+      }
+      assert(!all.next())
+
+      val last = data.getColumns("spark_catalog", defaultSchema, viewName, "lastcol")
+      assert(last.next())
+      assert(last.getString(COLUMN_NAME) === "lastcol")
+      assert(last.getInt(ORDINAL_POSITION) === 3)
+      assert(!last.next())
+
+      val missing = data.getColumns("spark_catalog", defaultSchema, viewName, "missing")
+      assert(!missing.next())
     }
   }
 
@@ -359,7 +386,7 @@ class SparkOperationSuite extends WithSparkSQLEngine with HiveMetadataTests with
       assert(rowSet.getInt(NUM_PREC_RADIX) === 0)
       assert(rowSet.getInt(NULLABLE) === 1)
       assert(rowSet.getString(REMARKS) === "")
-      assert(rowSet.getInt(ORDINAL_POSITION) === 0)
+      assert(rowSet.getInt(ORDINAL_POSITION) === 1)
       assert(rowSet.getString(IS_NULLABLE) === "YES")
       assert(rowSet.getString(IS_AUTO_INCREMENT) === "NO")
       assert(!rowSet.next())
