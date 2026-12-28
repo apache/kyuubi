@@ -251,22 +251,35 @@ jobs:
             scala: "2.13"
             spark-compile: "3.5"
             spark-runtime: "4.0"
+            modules: "extensions/spark/kyuubi-spark-connector-hive,extensions/spark/kyuubi-spark-connector-tpcds,extensions/spark/kyuubi-spark-connector-tpch"
             comment: "normal"
           - java: 21
             scala: "2.13"
             spark-compile: "3.5"
             spark-runtime: "4.1"
+            modules: "extensions/spark/kyuubi-spark-connector-hive,extensions/spark/kyuubi-spark-connector-tpcds,extensions/spark/kyuubi-spark-connector-tpch"
             comment: "normal"
           - java: 25
             scala: "2.13"
             spark-compile: "3.5"
             spark-runtime: "4.2"
+            modules: "extensions/spark/kyuubi-spark-connector-hive,extensions/spark/kyuubi-spark-connector-tpcds,extensions/spark/kyuubi-spark-connector-tpch"
             comment: "normal"
+          - java: 17
+            scala: "2.13"
+            spark-compile: "4.1"
+            spark-runtime: "4.2"
+            modules: "extensions/spark/kyuubi-spark-connector-ai"
+            comment: "ai"
+          - java: 17
+            scala: "2.13"
+            spark-compile: "4.1"
+            spark-runtime: "4.3"
+            modules: "extensions/spark/kyuubi-spark-connector-ai"
+            comment: "ai"
     env:
       SPARK_LOCAL_IP: localhost
-      TEST_MODULES: "extensions/spark/kyuubi-spark-connector-hive,\
-        extensions/spark/kyuubi-spark-connector-tpcds,\
-        extensions/spark/kyuubi-spark-connector-tpch"
+      TEST_MODULES: ${{ matrix.modules }}
     steps:
       - uses: actions/checkout@v7
       - name: Free up disk space
