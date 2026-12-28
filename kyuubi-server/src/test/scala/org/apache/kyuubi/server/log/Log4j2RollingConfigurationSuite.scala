@@ -91,6 +91,17 @@ class Log4j2RollingConfigurationSuite extends KyuubiFunSuite {
       assert(archive.exists(), "A backup must not count toward the archive size cap")
     }
 
+    test(s"${audit.appender}: cleanup follows a symlinked log directory") {
+      val dir = Utils.createTempDir().toFile
+      val target = new File(dir, "target")
+      assert(target.mkdir())
+      val link = Files.createSymbolicLink(new File(dir, "logs").toPath, target.toPath).toFile
+      val expired = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(30)
+      val own = createArchive(link, audit, "2026-01-01", 1, expired)
+      rollBySize(link, audit)
+      assert(!own.exists())
+    }
+
     test(s"${audit.appender}: the size cap evicts the oldest archives across dates") {
       val dir = Utils.createTempDir().toFile
       val now = System.currentTimeMillis()

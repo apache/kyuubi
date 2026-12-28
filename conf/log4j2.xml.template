@@ -43,11 +43,11 @@
                      filePattern="${sys:logDir}/${sys:restAuditLogFilePattern}">
             <PatternLayout pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} %p %c{1}: %m%n%ex"/>
             <Policies>
-                <SizeBasedTriggeringPolicy size="51200KB" />
                 <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="51200KB" />
             </Policies>
             <DefaultRolloverStrategy max="10">
-                <Delete basePath="${sys:logDir}" maxDepth="1">
+                <Delete basePath="${sys:logDir}" maxDepth="1" followLinks="true">
                     <IfFileName regex="rest-audit-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+[.]log">
                         <IfAny>
                             <IfLastModified age="${sys:restAuditMaxAge}"/>
@@ -61,11 +61,11 @@
                      filePattern="${sys:logDir}/${sys:k8sAuditLogFilePattern}">
             <PatternLayout pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} %p %c{1}: %m%n%ex"/>
             <Policies>
-                <SizeBasedTriggeringPolicy size="51200KB" />
                 <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="51200KB" />
             </Policies>
             <DefaultRolloverStrategy max="10">
-                <Delete basePath="${sys:logDir}" maxDepth="1">
+                <Delete basePath="${sys:logDir}" maxDepth="1" followLinks="true">
                     <IfFileName regex="k8s-audit-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+[.]log">
                         <IfAny>
                             <IfLastModified age="${sys:k8sAuditMaxAge}"/>
@@ -79,11 +79,11 @@
                      filePattern="${sys:logDir}/${sys:opAuditLogFilePattern}">
             <PatternLayout pattern="%d{yyyy-MM-dd HH:mm:ss.SSS} %p %c{1}: %m%n%ex"/>
             <Policies>
-                <SizeBasedTriggeringPolicy size="51200KB" />
                 <TimeBasedTriggeringPolicy interval="1" modulate="true"/>
+                <SizeBasedTriggeringPolicy size="51200KB" />
             </Policies>
             <DefaultRolloverStrategy max="10">
-                <Delete basePath="${sys:logDir}" maxDepth="1">
+                <Delete basePath="${sys:logDir}" maxDepth="1" followLinks="true">
                     <IfFileName regex="operation-audit-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]+[.]log">
                         <IfAny>
                             <IfLastModified age="${sys:opAuditMaxAge}"/>
