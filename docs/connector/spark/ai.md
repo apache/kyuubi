@@ -33,7 +33,8 @@ table.
 
 ## AI Functions Integration
 
-To enable the AI functions in the Kyuubi Spark SQL engine, you need to:
+The connector works with any Spark application, including the Kyuubi Spark SQL engine. To enable the AI
+functions, you need to:
 
 1. Reference the AI connector [dependencies](#ai-dependencies)
 2. Set the Spark catalog [configurations](#ai-configurations)
@@ -45,15 +46,11 @@ To enable the AI functions in the Kyuubi Spark SQL engine, you need to:
 The connector requires Spark 4.1 or later, and is available for Scala 2.13 only. A single jar works across
 the supported Spark versions.
 
-The **classpath** of Kyuubi Spark SQL engine with AI functions supported consists of
+The only required package is kyuubi-spark-connector-ai_2.13-{{ release }}.jar, which can be found in the
+[Maven Central](https://mvnrepository.com/artifact/org.apache.kyuubi/kyuubi-spark-connector-ai). To add it to
+the Spark classpath, use one of these methods:
 
-1. kyuubi-spark-sql-engine_2.13-{{ release }}.jar, the engine jar deployed with a Kyuubi distribution
-2. a copy of Spark distribution
-3. kyuubi-spark-connector-ai_2.13-{{ release }}.jar, which can be found in the [Maven Central](https://mvnrepository.com/artifact/org.apache.kyuubi/kyuubi-spark-connector-ai)
-
-In order to make the AI connector package visible for the runtime classpath of engines, we can use one of these methods:
-
-1. Put the AI connector package into `$SPARK_HOME/jars` directly
+1. Put the jar into `$SPARK_HOME/jars` directly
 2. Set `spark.jars=/path/to/kyuubi-spark-connector-ai_2.13-{{ release }}.jar`
 
 (ai-configurations)=
