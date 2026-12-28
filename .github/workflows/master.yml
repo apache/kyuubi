@@ -152,7 +152,7 @@ jobs:
         run: ./.github/scripts/expose-engine-homes.sh spark,hive,flink
       - name: Build and test Kyuubi and Spark with maven w/o linters
         run: |
-          if [[ "${{ matrix.java }}" == "8" && "${{ matrix.spark }}" == "3.5" && "${{ matrix.spark-archive }}" == "" ]]; then
+          if [[ "${{ matrix.java }}" == "17" && "${{ matrix.spark }}" == "3.5" && "${{ matrix.spark-archive }}" == "" ]]; then
             export MAVEN_ARGS="${MAVEN_ARGS} -Pcodecov -Dmaven.javadoc.skip=false -Dmaven.scaladoc.skip=false"
           fi
           TEST_MODULES="dev/kyuubi-codecov"
@@ -160,7 +160,7 @@ jobs:
           -Pjava-${{ matrix.java }} -Pspark-${{ matrix.spark }} ${{ matrix.spark-archive }} ${{ matrix.exclude-tags }}
       - name: Code coverage
         if: |
-          matrix.java == 8 &&
+          matrix.java == 17 &&
           matrix.spark == '3.5' &&
           matrix.spark-archive == ''
         uses: codecov/codecov-action@v7
