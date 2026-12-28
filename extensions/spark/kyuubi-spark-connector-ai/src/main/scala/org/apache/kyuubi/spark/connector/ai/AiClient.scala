@@ -521,7 +521,9 @@ class AnthropicClient(config: AiConfig) extends AbstractAiClient(config) {
     // Thinking blocks may precede the text blocks.
     val texts = content.elements().asScala
       .filter(_.path("type").asText() == AnthropicClient.CONTENT_TYPE_TEXT)
-      .map(_.path("text").asText())
+      .map(_.path("text"))
+      .filter(_.isTextual)
+      .map(_.asText())
       .toSeq
     if (texts.isEmpty) {
       throw new AiFunctionException(

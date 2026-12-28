@@ -17,6 +17,7 @@
 
 package org.apache.kyuubi.spark.connector.ai
 
+import java.math.{BigDecimal => JBigDecimal, BigInteger}
 import java.util.Locale
 
 import scala.collection.mutable
@@ -25,6 +26,7 @@ import scala.jdk.CollectionConverters._
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.{DeserializationFeature, JsonNode, ObjectMapper}
 import com.fasterxml.jackson.databind.node.{ArrayNode, JsonNodeFactory, MissingNode, NullNode, ObjectNode}
+import org.apache.spark.sql.types.DecimalType
 import org.apache.spark.types.variant.VariantBuilder
 import org.apache.spark.unsafe.types.VariantVal
 
@@ -45,7 +47,9 @@ private[ai] object AiJson {
     try {
       mapper.readTree(json)
     } catch {
-      case e: JsonProcessingException => throw invalidResponse("not a valid JSON", e)
+      // Jackson throws NumberFormatException if an exponent does not fit in an integer.
+      case e @ (_: JsonProcessingException | _: NumberFormatException) =>
+        throw invalidResponse("not a valid JSON", e)
     }
   }
 
@@ -259,7 +263,10 @@ private[ai] object ClassifyTask {
         item.set[JsonNode](CONFIDENCE_SCORE, confidenceScore(node))
       }
       if (options.enableRationales) {
-        item.put(RATIONALE, node.path(RATIONALE).asText())
+        val rationale = node.path(RATIONALE)
+        item.set[JsonNode](
+          RATIONALE,
+          if (rationale.isTextual) rationale else NullNode.getInstance())
       }
     }
     result
@@ -281,6 +288,7 @@ private[ai] object ExtractTask {
   private val MAX_FIELD_NAME_LENGTH = 150
   private val MAX_NESTING_LEVELS = 12
   private val MAX_ENUM_LABELS = 500
+  private val MAX_INTEGER_DIGITS = DecimalType.MAX_PRECISION
 
   sealed trait FieldType
   case class ScalarField(typeName: String, enumLabels: Set[String] = Set.empty) extends FieldType
@@ -516,6 +524,22 @@ private[ai] object ExtractTask {
     }
   }
 
+  private def toInteger(name: String, number: JBigDecimal): BigInteger = {
+    if (number.signum() == 0) {
+      return BigInteger.ZERO
+    }
+    // Check it first, as a huge exponent overflows in stripTrailingZeros, e.g. 100e2147483647, and
+    // is expanded to all digits by toBigInteger, e.g. 1e10000000.
+    if (number.precision().toLong - number.scale() > MAX_INTEGER_DIGITS) {
+      throw invalidResponse(s"field '$name' has more than $MAX_INTEGER_DIGITS digits")
+    }
+    val normalized = number.stripTrailingZeros()
+    if (normalized.scale() > 0) {
+      throw invalidResponse(s"field '$name' is not of type $INTEGER")
+    }
+    normalized.toBigInteger
+  }
+
   private def convertScalar(name: String, node: JsonNode, scalar: ScalarField): JsonNode = {
     val factory = mapper.getNodeFactory
     if (node.isNull || node.isMissingNode) {
@@ -523,9 +547,9 @@ private[ai] object ExtractTask {
     } else {
       scalar.typeName match {
         case STRING if node.isValueNode => factory.textNode(node.asText())
-        case INTEGER if node.isNumber && node.decimalValue().stripTrailingZeros().scale() <= 0 =>
-          factory.numberNode(node.decimalValue().toBigInteger)
-        case NUMBER if node.isNumber => node
+        case INTEGER if node.isNumber =>
+          factory.numberNode(toInteger(name, node.decimalValue()))
+        case NUMBER if node.isNumber && !node.doubleValue().isInfinite => node
         case BOOLEAN if node.isBoolean => node
         case ENUM if node.isTextual =>
           if (scalar.enumLabels.contains(node.asText())) node else factory.nullNode()
@@ -680,11 +704,13 @@ private[ai] object MaskTask {
     }
     val spans = root.elements().asScala.flatMap { node =>
       val classifier = node.path(CLASSIFIER).asText().toUpperCase(Locale.ROOT)
-      val text = node.path(TEXT).asText()
-      if (!classifiers.contains(classifier) || text.trim.isEmpty) {
+      val textNode = node.path(TEXT)
+      // The asText of a null node is "null", which may be in the content.
+      val text = if (textNode.isTextual || textNode.isNumber) textNode.asText().trim else ""
+      if (!classifiers.contains(classifier) || text.isEmpty) {
         throw invalidResponse("invalid classifier or text")
       }
-      val found = findSpans(content, text.trim, classifier)
+      val found = findSpans(content, text, classifier)
       if (found.isEmpty) {
         throw new AiFunctionException(s"Could not locate a detected $classifier in the text")
       }

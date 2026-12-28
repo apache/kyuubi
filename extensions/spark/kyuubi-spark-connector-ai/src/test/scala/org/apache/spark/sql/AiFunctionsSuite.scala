@@ -965,6 +965,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         """[{"value":"c"}]"""
       } else if (prompt.endsWith("{\"k\":\"v\"}\n")) {
         """[{"value":"b"}]"""
+      } else if (prompt.endsWith("no rationale\n")) {
+        """[{"value":"a","rationale":null},{"value":"b"}]"""
       } else {
         "not-json"
       }
@@ -974,6 +976,10 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           |'version', '2.1', 'multilabel', 'true', 'instructions', 'be "strict"',
           |'enableConfidenceScores', 'true', 'enableRationales', 'TRUE'))""".stripMargin,
         variantResult("2.1", all))
+      checkVariant(
+        """llm.ai.ai_classify('no rationale', '["a", "b"]',
+          |map('multilabel', 'true', 'enableRationales', 'true'))""".stripMargin,
+        variantResult("2.1", """[{"value":"a","rationale":null},{"value":"b","rationale":null}]"""))
       checkVariant(
         """llm.ai.ai_classify(parse_json('{"k": "v"}'), '["a", "b"]')""",
         variantResult("2.1", """[{"value":"b"}]"""))
@@ -1061,6 +1067,53 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           sql(s"SELECT llm.ai.ai_extract('x', $arguments)").collect()
         }
         assert(findCause[IllegalArgumentException](e).getMessage.contains(message))
+      }
+    }
+  }
+
+  test("ai_extract with huge numbers") {
+    withMockCatalog(prompt => s"""{"n":${prompt.linesIterator.toSeq.last}}""") { _ =>
+      def check(typeName: String, value: String, expected: String): Unit =
+        checkVariant(
+          s"""llm.ai.ai_extract('$value', '{"n": {"type": "$typeName"}}')""",
+          expected)
+
+      val max = "9" * 38
+      Seq(
+        max -> max,
+        s"-$max" -> s"-$max",
+        s"$max.00" -> max,
+        "1.5e3" -> "1500",
+        "0e2147483647" -> "0").foreach {
+        case (value, expected) =>
+          check("integer", value, variantResult("2.1", s"""{"n":{"value":$expected}}"""))
+      }
+      Seq(
+        "1" + "0" * 38,
+        "1e38",
+        "-1e38",
+        "1e1000",
+        "1e10000000",
+        "1e2147483647",
+        "100e2147483647").foreach {
+        value =>
+          val reason = "field 'n' has more than 38 digits"
+          check("integer", value, variantError("2.1", s"Failed to parse AI response: $reason"))
+      }
+      Seq("1.5", "1e-2147483647").foreach { value =>
+        val reason = "field 'n' is not of type integer"
+        check("integer", value, variantError("2.1", s"Failed to parse AI response: $reason"))
+      }
+      Seq("1e1000", "-1e1000", "100e2147483647").foreach { value =>
+        val reason = "field 'n' is not of type number"
+        check("number", value, variantError("2.1", s"Failed to parse AI response: $reason"))
+      }
+      Seq("integer", "number", "string").foreach { typeName =>
+        val reason = "not a valid JSON"
+        check(
+          typeName,
+          "1e99999999999",
+          variantError("2.1", s"Failed to parse AI response: $reason"))
       }
     }
   }
@@ -1230,7 +1283,11 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       ("Call $1 a.b", entities("NAME" -> "a.b"), "Call $1 [NAME]"))
     val replies = cases.map { case (content, reply, _) => content -> reply }.toMap ++ Map(
       "missing" -> entities("NAME" -> "Bob"),
-      "other type" -> entities("CITY" -> "type"))
+      "other type" -> entities("CITY" -> "type"),
+      "She is 25" -> """[{"classifier":"AGE","text":25}]""",
+      "status is null" -> """[{"classifier":"NAME","text":null}]""",
+      "status is true" -> """[{"classifier":"NAME","text":true}]""",
+      "no text" -> """[{"classifier":"NAME"}]""")
     withMockCatalog(prompt => replies(prompt.split("=====\n")(1).stripSuffix("\n"))) { server =>
       cases.foreach { case (content, _, masked) =>
         checkVariant(s"llm.ai.ai_mask('$content')", variantResult("2.0", s""""$masked""""))
@@ -1240,9 +1297,12 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       checkVariant(
         "llm.ai.ai_mask('missing')",
         variantError("2.0", "Could not locate a detected NAME in the text"))
-      checkVariant(
-        "llm.ai.ai_mask('other type')",
-        variantError("2.0", "Failed to parse AI response: invalid classifier or text"))
+      Seq("other type", "status is null", "status is true", "no text").foreach { content =>
+        checkVariant(
+          s"llm.ai.ai_mask('$content')",
+          variantError("2.0", "Failed to parse AI response: invalid classifier or text"))
+      }
+      checkVariant("llm.ai.ai_mask('She is 25')", variantResult("2.0", "\"She is [AGE]\""))
 
       Seq(
         "'Nothing here', NULL",
@@ -1278,6 +1338,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         """{"stop_reason":"end_turn","content":[
           |{"type":"thinking","thinking":"","signature":"s"},
           |{"type":"text","text":"Hello, "},
+          |{"type":"text","text":null},
           |{"type":"text","text":"Kyuubi"}]}""".stripMargin)
     } { server =>
       val client = AiClientRegistry.get(testConfig(AiProvider.Anthropic, server))
@@ -1641,11 +1702,11 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           "map('mode', 'precision')",
           "map('enableCitations', 'true', 'enableConfidenceScores', 'true')").foreach { opts =>
           val row = sql(
-            s"""SELECT r:response.person.name.value::string, r:response.ids[0].value::string,
-               |  r:error_message::string FROM (
+            s"""SELECT r:response.person.name.value::string,
+               |  r:response.invoice_numbers[0].value::string, r:error_message::string FROM (
                |  SELECT live_llm.ai.ai_extract('Invoice 123 was issued to John Doe',
                |    '{"person": {"type": "object", "properties": {"name": {"type": "string"}}},
-               |      "ids": {"type": "array", "items": {"type": "string"}}}',
+               |      "invoice_numbers": {"type": "array", "items": {"type": "string"}}}',
                |    $opts) AS r)""".stripMargin).collect().head
           assert(row === Row("John Doe", "123", null), s"Unexpected result with $opts")
         }
