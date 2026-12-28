@@ -32,15 +32,16 @@ import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import org.apache.logging.log4j.Level
 import org.apache.spark.SparkException
+import org.apache.spark.sql.catalyst.InternalRow
 import org.apache.spark.sql.catalyst.expressions.ApplyFunctionExpression
 import org.apache.spark.sql.catalyst.expressions.CodegenObjectFactoryMode.{FALLBACK, NO_CODEGEN}
-import org.apache.spark.sql.catalyst.expressions.objects.Invoke
 import org.apache.spark.sql.connector.catalog.Identifier
+import org.apache.spark.sql.connector.catalog.functions.UnboundFunction
 import org.apache.spark.sql.execution.ProjectExec
 import org.apache.spark.sql.functions.{call_function, col}
 import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.test.SharedSparkSession
-import org.apache.spark.sql.types.{ArrayType, StringType, StructField, StructType, VariantType}
+import org.apache.spark.sql.types.{ArrayType, DataType, IntegerType, StringType, StructField, StructType, VariantType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.unsafe.types.UTF8String
 import org.scalatest.time.SpanSugar._
@@ -499,7 +500,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
   }
 
-  test("magic method Invoke, non-determinism, and whole-stage codegen") {
+  test("produceResult and non-determinism, with and without codegen") {
     val counter = new AtomicInteger(0)
     withMockServer { _ =>
       MockResponse(200, openAiResponse(s"resp-${counter.incrementAndGet()}"))
@@ -524,16 +525,51 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
             val expr = project.get.projectList.head
             assert(!expr.deterministic, "AI function expression must be non-deterministic")
             assert(
-              expr.find(_.isInstanceOf[Invoke]).isDefined,
-              s"Expected magic method Invoke, got: $expr")
-            assert(
-              expr.find(_.isInstanceOf[ApplyFunctionExpression]).isEmpty,
-              s"Unexpected fallback to ApplyFunctionExpression: $expr")
+              expr.find(_.isInstanceOf[ApplyFunctionExpression]).isDefined,
+              s"Expected ApplyFunctionExpression, got: $expr")
             val result = df.collect().head.getString(0)
             assert(result.startsWith("resp-"))
           }
         }
       }
+    }
+  }
+
+  test("bind returns an implementation for each signature") {
+    val config = AiConfig(
+      provider = AiProvider.OpenAi,
+      model = "m",
+      endpoint = "http://127.0.0.1:8080",
+      apiKeySpec = "k")
+    val classify = new AiClassify(config)
+    val extract = new AiExtract(config)
+    val mask = new AiMask(config)
+    val summarize = new AiSummarize(config)
+    val options = AiFunctions.STRING_MAP_TYPE
+    val array = AiFunctions.STRING_ARRAY_TYPE
+    Seq[(UnboundFunction, Seq[DataType], Class[_])](
+      (classify, Seq(StringType, StringType), classOf[AiClassifyStringBound]),
+      (classify, Seq(StringType, StringType, options), classOf[AiClassifyStringWithOptionsBound]),
+      (classify, Seq(VariantType, StringType), classOf[AiClassifyVariantBound]),
+      (classify, Seq(VariantType, StringType, options), classOf[AiClassifyVariantWithOptionsBound]),
+      (extract, Seq(StringType, StringType), classOf[AiExtractStringBound]),
+      (extract, Seq(StringType, StringType, options), classOf[AiExtractStringWithOptionsBound]),
+      (extract, Seq(VariantType, StringType), classOf[AiExtractVariantBound]),
+      (extract, Seq(VariantType, StringType, options), classOf[AiExtractVariantWithOptionsBound]),
+      (mask, Seq(StringType), classOf[AiMaskContentBound]),
+      (mask, Seq(StringType, array), classOf[AiMaskWithClassifiersBound]),
+      (mask, Seq(StringType, options), classOf[AiMaskWithOptionsBound]),
+      (mask, Seq(StringType, array, options), classOf[AiMaskWithClassifiersAndOptionsBound]),
+      (summarize, Seq(StringType), classOf[AiSummarizeContentBound]),
+      (summarize, Seq(StringType, IntegerType), classOf[AiSummarizeWithMaxWordsBound])).foreach {
+      case (function, types, expected) =>
+        val bound = function.bind(StructType(types.zipWithIndex.map { case (dataType, i) =>
+          StructField(s"_$i", dataType)
+        }))
+        assert(bound.getClass === expected)
+        assert(bound.inputTypes().toSeq === types)
+        // Spark looks up the method in the class itself
+        expected.getDeclaredMethod("produceResult", classOf[InternalRow])
     }
   }
 
@@ -621,7 +657,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val deserialized = ois.readObject().asInstanceOf[AiGenBound]
       ois.close()
       assert(
-        deserialized.invoke(UTF8String.fromString("ping")) === UTF8String.fromString("after-serde"))
+        deserialized.produceResult(InternalRow(UTF8String.fromString("ping"))) ===
+          UTF8String.fromString("after-serde"))
     }
   }
 
@@ -879,7 +916,9 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         .bind(StructType(Seq(StructField("_0", StringType)))).asInstanceOf[AiMaskBound]
       Thread.currentThread().interrupt()
       try {
-        val e = intercept[AiFunctionException](mask.invoke(UTF8String.fromString("text")))
+        val e = intercept[AiFunctionException] {
+          mask.produceResult(InternalRow(UTF8String.fromString("text")))
+        }
         assert(e.getCause.isInstanceOf[InterruptedException])
       } finally {
         Thread.interrupted()
@@ -1127,9 +1166,17 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
               Seq(Row(0.6f), Row(-1.0f), Row(1.0f), Row(null)))
           }
         }
-        val ranked = sql("SELECT v FROM VALUES ('c'), ('a'), ('b') t(v) " +
-          "ORDER BY llm.ai.ai_similarity(v, 'a') DESC LIMIT 2")
+        val ranked = sql(
+          "SELECT v FROM (SELECT v, llm.ai.ai_similarity(v, 'a') AS score " +
+            "FROM VALUES ('c'), ('a'), ('b') t(v)) ORDER BY score DESC LIMIT 2")
         assert(ranked.collect().toSeq === Seq(Row("a"), Row("b")))
+        val sorted = sql("SELECT v FROM VALUES ('c'), ('a'), ('b') t(v) " +
+          "ORDER BY llm.ai.ai_similarity(v, 'a') DESC")
+        assert(sorted.collect().toSeq === Seq(Row("a"), Row("b"), Row("c")))
+        // SPARK-57372 (4.3.0) removed this config, reading it fails the query in Spark 4.2 tests
+        if (!SQLConf.containsConfigKey("spark.sql.types.framework.enabled")) {
+          assert(sorted.limit(2).collect().toSeq === Seq(Row("a"), Row("b")))
+        }
 
         // One request per distinct text
         assert(server.requestCount === 3)

@@ -179,8 +179,14 @@ spark.sql.catalog.ai.ai_similarity.model=text-embedding-3-small
 Anthropic does not provide embeddings, so register another catalog with the `openai` provider for this function.
 
 ```sql
-SELECT comment FROM reviews ORDER BY ai.ai_similarity(comment, 'Delivery is slow') DESC LIMIT 10;
+SELECT comment
+FROM (SELECT comment, ai.ai_similarity(comment, 'Delivery is slow') AS score FROM reviews)
+ORDER BY score DESC
+LIMIT 10;
 ```
+
+Compute the score in a subquery as above, because `ORDER BY ai.ai_similarity(...) LIMIT n` also calls the function
+on the driver.
 
 ### Functions Returning Variant
 

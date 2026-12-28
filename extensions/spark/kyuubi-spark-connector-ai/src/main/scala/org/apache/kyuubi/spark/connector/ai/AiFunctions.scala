@@ -18,7 +18,8 @@
 package org.apache.kyuubi.spark.connector.ai
 
 import com.fasterxml.jackson.databind.node.TextNode
-import org.apache.spark.sql.catalyst.util.{ArrayData, MapData}
+import org.apache.spark.sql.catalyst.InternalRow
+import org.apache.spark.sql.catalyst.util.ArrayData
 import org.apache.spark.sql.connector.catalog.functions.{BoundFunction, ScalarFunction, UnboundFunction}
 import org.apache.spark.sql.types._
 import org.apache.spark.unsafe.types.{UTF8String, VariantVal}
@@ -129,6 +130,12 @@ object AiFunctions {
   }
 }
 
+/**
+ * A function with multiple signatures has a subclass for each of them. `bind` chooses the subclass,
+ * so the signature is not checked for each row.
+ *
+ * Each subclass must override `produceResult` itself, as Spark does not find an inherited method.
+ */
 abstract class AiScalarFunction[R](protected val config: AiConfig) extends ScalarFunction[R] {
 
   override def isResultNullable(): Boolean = true
@@ -141,20 +148,22 @@ abstract class AiScalarFunction[R](protected val config: AiConfig) extends Scala
 
   protected def client(): AiClient = AiClientRegistry.get(config)
 
+  /** Returns the options argument, or an empty map if it is null. */
+  protected def getOptions(input: InternalRow, ordinal: Int): Map[String, String] = {
+    if (input.isNullAt(ordinal)) {
+      Map.empty
+    } else {
+      val options = input.getMap(ordinal)
+      toStringSeq(options.keyArray()).zip(toStringSeq(options.valueArray())).toMap
+    }
+  }
+
   protected def toStringSeq(values: ArrayData): Seq[String] = {
     (0 until values.numElements()).map { i =>
       if (values.isNullAt(i)) {
         throw new IllegalArgumentException(s"Array argument of ${name()} must not contain null")
       }
       values.getUTF8String(i).toString
-    }
-  }
-
-  protected def toStringMap(values: MapData): Map[String, String] = {
-    if (values == null) {
-      Map.empty
-    } else {
-      toStringSeq(values.keyArray()).zip(toStringSeq(values.valueArray())).toMap
     }
   }
 
@@ -188,11 +197,11 @@ class AiAnalyzeSentimentBound(config: AiConfig) extends AiScalarFunction[UTF8Str
   override def inputTypes(): Array[DataType] = Array(StringType)
   override def resultType(): DataType = StringType
 
-  def invoke(text: UTF8String): UTF8String = {
-    if (text == null) {
+  override def produceResult(input: InternalRow): UTF8String = {
+    if (input.isNullAt(0)) {
       return null
     }
-    client().analyzeSentiment(text.toString).map(UTF8String.fromString).orNull
+    client().analyzeSentiment(input.getString(0)).map(UTF8String.fromString).orNull
   }
 }
 
@@ -210,32 +219,60 @@ class AiClassify(config: AiConfig) extends UnboundFunction {
     if (hasOptions) {
       AiFunctions.checkOptionsArg(name(), inputType, 2)
     }
-    new AiClassifyBound(config, contentType, hasOptions)
+    (contentType, hasOptions) match {
+      case (VariantType, false) => new AiClassifyVariantBound(config)
+      case (VariantType, true) => new AiClassifyVariantWithOptionsBound(config)
+      case (_, false) => new AiClassifyStringBound(config)
+      case (_, true) => new AiClassifyStringWithOptionsBound(config)
+    }
   }
 }
 
-class AiClassifyBound(config: AiConfig, contentType: DataType, hasOptions: Boolean)
-  extends AiScalarFunction[VariantVal](config) {
+abstract class AiClassifyBound(config: AiConfig) extends AiScalarFunction[VariantVal](config) {
   override def name(): String = AiFunctions.AI_CLASSIFY
-  override def inputTypes(): Array[DataType] =
-    Array(contentType, StringType) ++ (if (hasOptions) Some(AiFunctions.STRING_MAP_TYPE) else None)
   override def resultType(): DataType = VariantType
 
-  def invoke(content: UTF8String, labels: UTF8String): VariantVal = invoke(content, labels, null)
-
-  def invoke(content: VariantVal, labels: UTF8String): VariantVal = invoke(content, labels, null)
-
-  def invoke(content: VariantVal, labels: UTF8String, options: MapData): VariantVal =
-    invoke(if (content == null) null else UTF8String.fromString(content.toString), labels, options)
-
-  def invoke(content: UTF8String, labels: UTF8String, options: MapData): VariantVal =
+  protected def classify(
+      input: InternalRow,
+      content: => String,
+      options: => Map[String, String]): VariantVal =
     AiResult.toVariant(ClassifyTask.VERSION) {
-      if (content == null || labels == null) {
+      if (input.isNullAt(0) || input.isNullAt(1)) {
         AiResult.NULL
       } else {
-        AiResult(client().classify(content.toString, labels.toString, toStringMap(options)))
+        AiResult(client().classify(content, input.getString(1), options))
       }
     }
+}
+
+class AiClassifyStringBound(config: AiConfig) extends AiClassifyBound(config) {
+  override def inputTypes(): Array[DataType] = Array(StringType, StringType)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    classify(input, input.getString(0), Map.empty)
+}
+
+class AiClassifyStringWithOptionsBound(config: AiConfig) extends AiClassifyBound(config) {
+  override def inputTypes(): Array[DataType] =
+    Array(StringType, StringType, AiFunctions.STRING_MAP_TYPE)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    classify(input, input.getString(0), getOptions(input, 2))
+}
+
+class AiClassifyVariantBound(config: AiConfig) extends AiClassifyBound(config) {
+  override def inputTypes(): Array[DataType] = Array(VariantType, StringType)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    classify(input, input.getVariant(0).toString, Map.empty)
+}
+
+class AiClassifyVariantWithOptionsBound(config: AiConfig) extends AiClassifyBound(config) {
+  override def inputTypes(): Array[DataType] =
+    Array(VariantType, StringType, AiFunctions.STRING_MAP_TYPE)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    classify(input, input.getVariant(0).toString, getOptions(input, 2))
 }
 
 class AiExtract(config: AiConfig) extends UnboundFunction {
@@ -252,37 +289,66 @@ class AiExtract(config: AiConfig) extends UnboundFunction {
     if (hasOptions) {
       AiFunctions.checkOptionsArg(name(), inputType, 2)
     }
-    new AiExtractBound(config, contentType, hasOptions)
+    (contentType, hasOptions) match {
+      case (VariantType, false) => new AiExtractVariantBound(config)
+      case (VariantType, true) => new AiExtractVariantWithOptionsBound(config)
+      case (_, false) => new AiExtractStringBound(config)
+      case (_, true) => new AiExtractStringWithOptionsBound(config)
+    }
   }
 }
 
-class AiExtractBound(config: AiConfig, contentType: DataType, hasOptions: Boolean)
-  extends AiScalarFunction[VariantVal](config) {
+abstract class AiExtractBound(config: AiConfig) extends AiScalarFunction[VariantVal](config) {
   override def name(): String = AiFunctions.AI_EXTRACT
-  override def inputTypes(): Array[DataType] =
-    Array(contentType, StringType) ++ (if (hasOptions) Some(AiFunctions.STRING_MAP_TYPE) else None)
   override def resultType(): DataType = VariantType
 
-  def invoke(content: UTF8String, schema: UTF8String): VariantVal = invoke(content, schema, null)
+  protected def extract(
+      input: InternalRow,
+      content: => String,
+      options: => Map[String, String]): VariantVal =
+    AiResult.toVariant(ExtractTask.VERSION) {
+      if (input.isNullAt(0) || input.isNullAt(1)) {
+        AiResult.NULL
+      } else {
+        client().extract(content, input.getString(1), options)
+      }
+    }
+}
 
-  def invoke(content: VariantVal, schema: UTF8String): VariantVal = invoke(content, schema, null)
+class AiExtractStringBound(config: AiConfig) extends AiExtractBound(config) {
+  override def inputTypes(): Array[DataType] = Array(StringType, StringType)
 
-  def invoke(content: VariantVal, schema: UTF8String, options: MapData): VariantVal = {
-    if (ExtractTask.options(toStringMap(options)).enableCitations) {
+  override def produceResult(input: InternalRow): VariantVal =
+    extract(input, input.getString(0), Map.empty)
+}
+
+class AiExtractStringWithOptionsBound(config: AiConfig) extends AiExtractBound(config) {
+  override def inputTypes(): Array[DataType] =
+    Array(StringType, StringType, AiFunctions.STRING_MAP_TYPE)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    extract(input, input.getString(0), getOptions(input, 2))
+}
+
+class AiExtractVariantBound(config: AiConfig) extends AiExtractBound(config) {
+  override def inputTypes(): Array[DataType] = Array(VariantType, StringType)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    extract(input, input.getVariant(0).toString, Map.empty)
+}
+
+class AiExtractVariantWithOptionsBound(config: AiConfig) extends AiExtractBound(config) {
+  override def inputTypes(): Array[DataType] =
+    Array(VariantType, StringType, AiFunctions.STRING_MAP_TYPE)
+
+  override def produceResult(input: InternalRow): VariantVal = {
+    val options = getOptions(input, 2)
+    if (ExtractTask.options(options).enableCitations) {
       throw new IllegalArgumentException(
         s"Option '${AiFunctionOptions.ENABLE_CITATIONS}' requires a STRING content")
     }
-    invoke(if (content == null) null else UTF8String.fromString(content.toString), schema, options)
+    extract(input, input.getVariant(0).toString, options)
   }
-
-  def invoke(content: UTF8String, schema: UTF8String, options: MapData): VariantVal =
-    AiResult.toVariant(ExtractTask.VERSION) {
-      if (content == null || schema == null) {
-        AiResult.NULL
-      } else {
-        client().extract(content.toString, schema.toString, toStringMap(options))
-      }
-    }
 }
 
 class AiFixGrammar(config: AiConfig) extends UnboundFunction {
@@ -303,11 +369,11 @@ class AiFixGrammarBound(config: AiConfig) extends AiScalarFunction[UTF8String](c
   override def inputTypes(): Array[DataType] = Array(StringType)
   override def resultType(): DataType = StringType
 
-  def invoke(text: UTF8String): UTF8String = {
-    if (text == null) {
+  override def produceResult(input: InternalRow): UTF8String = {
+    if (input.isNullAt(0)) {
       return null
     }
-    UTF8String.fromString(client().fixGrammar(text.toString))
+    UTF8String.fromString(client().fixGrammar(input.getString(0)))
   }
 }
 
@@ -329,11 +395,11 @@ class AiGenBound(config: AiConfig) extends AiScalarFunction[UTF8String](config) 
   override def inputTypes(): Array[DataType] = Array(StringType)
   override def resultType(): DataType = StringType
 
-  def invoke(prompt: UTF8String): UTF8String = {
-    if (prompt == null) {
+  override def produceResult(input: InternalRow): UTF8String = {
+    if (input.isNullAt(0)) {
       return null
     }
-    UTF8String.fromString(client().generate(prompt.toString))
+    UTF8String.fromString(client().generate(input.getString(0)))
   }
 }
 
@@ -346,48 +412,72 @@ class AiMask(config: AiConfig) extends UnboundFunction {
   override def bind(inputType: StructType): BoundFunction = {
     AiFunctions.checkArity(name(), inputType, 1, 3)
     AiFunctions.checkStringArg(name(), inputType, 0)
-    val argumentTypes = inputType.fields.toSeq.map(_.dataType).drop(1) match {
-      case Seq() => Nil
+    inputType.fields.toSeq.map(_.dataType).drop(1) match {
+      case Seq() => new AiMaskContentBound(config)
       case Seq(_: MapType) =>
         AiFunctions.checkOptionsArg(name(), inputType, 1)
-        Seq(AiFunctions.STRING_MAP_TYPE)
-      case others =>
+        new AiMaskWithOptionsBound(config)
+      case Seq(_) =>
         AiFunctions.checkStringArrayArg(name(), inputType, 1)
-        if (others.length == 2) {
-          AiFunctions.checkOptionsArg(name(), inputType, 2)
-          Seq(AiFunctions.STRING_ARRAY_TYPE, AiFunctions.STRING_MAP_TYPE)
-        } else {
-          Seq(AiFunctions.STRING_ARRAY_TYPE)
-        }
+        new AiMaskWithClassifiersBound(config)
+      case _ =>
+        AiFunctions.checkStringArrayArg(name(), inputType, 1)
+        AiFunctions.checkOptionsArg(name(), inputType, 2)
+        new AiMaskWithClassifiersAndOptionsBound(config)
     }
-    new AiMaskBound(config, argumentTypes)
   }
 }
 
-class AiMaskBound(config: AiConfig, argumentTypes: Seq[DataType])
-  extends AiScalarFunction[VariantVal](config) {
+abstract class AiMaskBound(config: AiConfig) extends AiScalarFunction[VariantVal](config) {
   override def name(): String = AiFunctions.AI_MASK
-  override def inputTypes(): Array[DataType] = (StringType +: argumentTypes).toArray
   override def resultType(): DataType = VariantType
 
-  def invoke(content: UTF8String): VariantVal = invoke(content, null, null)
-
-  def invoke(content: UTF8String, classifiers: ArrayData): VariantVal =
-    invoke(content, classifiers, null)
-
-  def invoke(content: UTF8String, options: MapData): VariantVal = invoke(content, null, options)
-
-  def invoke(content: UTF8String, classifiers: ArrayData, options: MapData): VariantVal =
+  protected def mask(
+      input: InternalRow,
+      classifiers: => Seq[String],
+      options: => Map[String, String]): VariantVal =
     AiResult.toVariant(MaskTask.VERSION) {
-      MaskTask.validateOptions(toStringMap(options))
-      if (content == null || content.numBytes() == 0) {
+      MaskTask.validateOptions(options)
+      if (input.isNullAt(0) || input.getUTF8String(0).numBytes() == 0) {
         AiResult.NULL
       } else {
-        val names =
-          if (classifiers == null) MaskTask.DEFAULT_CLASSIFIERS else toStringSeq(classifiers)
-        AiResult(TextNode.valueOf(client().mask(content.toString, names)))
+        AiResult(TextNode.valueOf(client().mask(input.getString(0), classifiers)))
       }
     }
+
+  /** Returns the classifiers argument, or the default classifiers if it is null. */
+  protected def getClassifiers(input: InternalRow, ordinal: Int): Seq[String] =
+    if (input.isNullAt(ordinal)) MaskTask.DEFAULT_CLASSIFIERS
+    else toStringSeq(input.getArray(ordinal))
+}
+
+class AiMaskContentBound(config: AiConfig) extends AiMaskBound(config) {
+  override def inputTypes(): Array[DataType] = Array(StringType)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    mask(input, MaskTask.DEFAULT_CLASSIFIERS, Map.empty)
+}
+
+class AiMaskWithClassifiersBound(config: AiConfig) extends AiMaskBound(config) {
+  override def inputTypes(): Array[DataType] = Array(StringType, AiFunctions.STRING_ARRAY_TYPE)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    mask(input, getClassifiers(input, 1), Map.empty)
+}
+
+class AiMaskWithOptionsBound(config: AiConfig) extends AiMaskBound(config) {
+  override def inputTypes(): Array[DataType] = Array(StringType, AiFunctions.STRING_MAP_TYPE)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    mask(input, MaskTask.DEFAULT_CLASSIFIERS, getOptions(input, 1))
+}
+
+class AiMaskWithClassifiersAndOptionsBound(config: AiConfig) extends AiMaskBound(config) {
+  override def inputTypes(): Array[DataType] =
+    Array(StringType, AiFunctions.STRING_ARRAY_TYPE, AiFunctions.STRING_MAP_TYPE)
+
+  override def produceResult(input: InternalRow): VariantVal =
+    mask(input, getClassifiers(input, 1), getOptions(input, 2))
 }
 
 class AiSimilarity(config: AiConfig) extends UnboundFunction {
@@ -423,11 +513,11 @@ class AiSimilarityBound(config: AiConfig) extends AiScalarFunction[java.lang.Flo
   // allows only deterministic expressions in ORDER BY, which is the main use of this function.
   override def isDeterministic(): Boolean = true
 
-  def invoke(text1: UTF8String, text2: UTF8String): java.lang.Float = {
-    if (text1 == null || text2 == null) {
+  override def produceResult(input: InternalRow): java.lang.Float = {
+    if (input.isNullAt(0) || input.isNullAt(1)) {
       return null
     }
-    client().similarity(text1.toString, text2.toString)
+    client().similarity(input.getString(0), input.getString(1))
   }
 }
 
@@ -449,30 +539,43 @@ class AiSummarize(config: AiConfig) extends UnboundFunction {
             s"${name()} expects INT for argument 2, got ${dataType.simpleString}")
       }
     }
-    new AiSummarizeBound(config, hasMaxWords)
+    if (hasMaxWords) new AiSummarizeWithMaxWordsBound(config)
+    else new AiSummarizeContentBound(config)
   }
 }
 
-class AiSummarizeBound(config: AiConfig, hasMaxWords: Boolean)
-  extends AiScalarFunction[UTF8String](config) {
+abstract class AiSummarizeBound(config: AiConfig) extends AiScalarFunction[UTF8String](config) {
   override def name(): String = AiFunctions.AI_SUMMARIZE
-  override def inputTypes(): Array[DataType] =
-    if (hasMaxWords) Array(StringType, IntegerType) else Array(StringType)
   override def resultType(): DataType = StringType
 
-  def invoke(content: UTF8String): UTF8String =
-    invoke(content, AiSummarizeBound.DEFAULT_MAX_WORDS)
-
-  def invoke(content: UTF8String, maxWords: Int): UTF8String = {
-    if (content == null) {
-      return null
-    }
-    UTF8String.fromString(client().summarize(content.toString, maxWords))
-  }
+  protected def summarize(input: InternalRow, maxWords: Int): UTF8String =
+    UTF8String.fromString(client().summarize(input.getString(0), maxWords))
 }
 
 object AiSummarizeBound {
-  private val DEFAULT_MAX_WORDS = 50
+  private[ai] val DEFAULT_MAX_WORDS = 50
+}
+
+class AiSummarizeContentBound(config: AiConfig) extends AiSummarizeBound(config) {
+  override def inputTypes(): Array[DataType] = Array(StringType)
+
+  override def produceResult(input: InternalRow): UTF8String = {
+    if (input.isNullAt(0)) {
+      return null
+    }
+    summarize(input, AiSummarizeBound.DEFAULT_MAX_WORDS)
+  }
+}
+
+class AiSummarizeWithMaxWordsBound(config: AiConfig) extends AiSummarizeBound(config) {
+  override def inputTypes(): Array[DataType] = Array(StringType, IntegerType)
+
+  override def produceResult(input: InternalRow): UTF8String = {
+    if (input.isNullAt(0) || input.isNullAt(1)) {
+      return null
+    }
+    summarize(input, input.getInt(1))
+  }
 }
 
 class AiTranslate(config: AiConfig) extends UnboundFunction {
@@ -494,10 +597,10 @@ class AiTranslateBound(config: AiConfig) extends AiScalarFunction[UTF8String](co
   override def inputTypes(): Array[DataType] = Array(StringType, StringType)
   override def resultType(): DataType = StringType
 
-  def invoke(text: UTF8String, language: UTF8String): UTF8String = {
-    if (text == null || language == null) {
+  override def produceResult(input: InternalRow): UTF8String = {
+    if (input.isNullAt(0) || input.isNullAt(1)) {
       return null
     }
-    UTF8String.fromString(client().translate(text.toString, language.toString))
+    UTF8String.fromString(client().translate(input.getString(0), input.getString(1)))
   }
 }
