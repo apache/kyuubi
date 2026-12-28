@@ -323,3 +323,71 @@ def _restart_hs2():
     with contextlib.closing(socket.socket()) as s:
         while s.connect_ex(('localhost', 10000)) != 0:
             time.sleep(1)
+
+
+class TestConnectionClose(unittest.TestCase):
+    """Unit tests for Connection.close() transport cleanup (KYUUBI #7967)."""
+
+    def _make_connection(self, close_session_error=None):
+        client_socket, peer_socket = socket.socketpair()
+        self.addCleanup(peer_socket.close)
+        self.addCleanup(client_socket.close)
+        transport = thrift.transport.TSocket.TSocket()
+        transport.setHandle(client_socket)
+        connection = hive.Connection.__new__(hive.Connection)
+        connection._client = mock.Mock()
+        if close_session_error is not None:
+            connection._client.CloseSession.side_effect = close_session_error
+        else:
+            response = mock.Mock()
+            response.status.statusCode = ttypes.TStatusCode.SUCCESS_STATUS
+            connection._client.CloseSession.return_value = response
+        connection._transport = transport
+        connection._sessionHandle = mock.Mock()
+        return connection, client_socket
+
+    @staticmethod
+    def _rpc_errors():
+        return [
+            ttypes.TApplicationException(message="CloseSession failed"),
+            TTransportException(
+                type=TTransportException.TIMED_OUT, message="timed out"
+            ),
+        ]
+
+    def test_close_success_closes_transport(self):
+        connection, client_socket = self._make_connection()
+        connection.close()
+        connection._client.CloseSession.assert_called_once()
+        self.assertEqual(client_socket.fileno(), -1)
+
+    def test_close_rpc_failure_still_closes_transport(self):
+        for error in self._rpc_errors():
+            with self.subTest(error=type(error).__name__):
+                connection, client_socket = self._make_connection(error)
+                with self.assertRaises(type(error)) as raised:
+                    connection.close()
+                self.assertIs(raised.exception, error)
+                self.assertEqual(client_socket.fileno(), -1)
+
+    def test_context_manager_closes_transport_when_rpc_fails(self):
+        for error in self._rpc_errors():
+            with self.subTest(error=type(error).__name__):
+                connection, client_socket = self._make_connection(error)
+                with self.assertRaises(type(error)) as raised:
+                    with connection:
+                        pass
+                self.assertIs(raised.exception, error)
+                self.assertEqual(client_socket.fileno(), -1)
+
+    def test_cleanup_failure_does_not_hide_rpc_failure(self):
+        rpc_error = ttypes.TApplicationException(message="CloseSession failed")
+        connection, _ = self._make_connection(rpc_error)
+        cleanup_error = OSError("transport close failed")
+        connection._transport = mock.Mock()
+        connection._transport.close.side_effect = cleanup_error
+        with self.assertRaises(OSError) as raised:
+            connection.close()
+        self.assertIs(raised.exception, cleanup_error)
+        self.assertIs(raised.exception.__context__, rpc_error)
+        connection._transport.close.assert_called_once_with()
