@@ -16,6 +16,7 @@
  */
 package org.apache.kyuubi.jdbc.hive;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -50,5 +51,23 @@ public class KyuubiBaseResultSetTest {
     assertTrue(KyuubiBaseResultSet.isNonZero(new BigInteger("18446744073709551616")));
     assertTrue(KyuubiBaseResultSet.isNonZero(new BigDecimal("0.5")));
     assertTrue(KyuubiBaseResultSet.isNonZero(0.25d));
+  }
+
+  @Test
+  public void testArrowResultSetGetBooleanForBIGINTValues() throws Exception {
+    long[] values = {0L, 1L, 4294967296L, -4294967296L, 8589934592L, Long.MIN_VALUE};
+    boolean[] expected = {false, true, true, true, true, true};
+
+    for (int i = 0; i < values.length; i++) {
+      final long value = values[i];
+      KyuubiArrowBasedResultSet resultSet =
+          new KyuubiArrowBasedResultSet() {
+            @Override
+            public Object getObject(int columnIndex) {
+              return value;
+            }
+          };
+      assertEquals(expected[i], resultSet.getBoolean(1), "value " + value);
+    }
   }
 }
