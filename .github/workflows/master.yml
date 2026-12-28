@@ -482,9 +482,9 @@ jobs:
           TRINO_TEST_MODULES="externals/kyuubi-trino-engine,integration-tests/kyuubi-trino-it"
           TPC_TEST_MODULES="kyuubi-server,extensions/spark/kyuubi-spark-connector-tpcds,extensions/spark/kyuubi-spark-connector-tpch"
           ./build/mvn -pl ${JDBC_TEST_MODULES},${TRINO_TEST_MODULES},${TPC_TEST_MODULES} -am clean install -DskipTests
-          ./build/mvn -pl ${JDBC_TEST_MODULES} test
-          ./build/mvn -pl ${TRINO_TEST_MODULES} test
-          ./build/mvn -pl ${TPC_TEST_MODULES} test \
+          ./build/mvn -nsu -pl ${JDBC_TEST_MODULES} test
+          ./build/mvn -nsu -pl ${TRINO_TEST_MODULES} test
+          ./build/mvn -nsu -pl ${TPC_TEST_MODULES} test \
           -Dmaven.plugin.scalatest.exclude.tags='' \
           -Dtest=none -DwildcardSuites=org.apache.kyuubi.operation.tpcds,org.apache.kyuubi.spark.connector.tpcds.TPCDSQuerySuite,org.apache.kyuubi.spark.connector.tpch.TPCHQuerySuite
       - name: Upload test logs
