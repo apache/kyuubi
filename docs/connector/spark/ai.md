@@ -66,7 +66,7 @@ OpenAI:
 spark.sql.catalog.ai=org.apache.kyuubi.spark.connector.ai.AiFunctionCatalog
 spark.sql.catalog.ai.provider=openai
 spark.sql.catalog.ai.model=gpt-4o-mini
-spark.sql.catalog.ai.openai.apiToken=env:OPENAI_API_KEY
+spark.sql.catalog.ai.openai.apiKey=env:OPENAI_API_KEY
 ```
 
 Anthropic:
@@ -75,17 +75,17 @@ Anthropic:
 spark.sql.catalog.ai=org.apache.kyuubi.spark.connector.ai.AiFunctionCatalog
 spark.sql.catalog.ai.provider=anthropic
 spark.sql.catalog.ai.model=claude-haiku-5-5
-spark.sql.catalog.ai.anthropic.apiToken=env:ANTHROPIC_API_KEY
+spark.sql.catalog.ai.anthropic.apiKey=env:ANTHROPIC_API_KEY
 ```
 
-Ollama, which requires an API token to be set but ignores its value:
+Ollama, which requires an API key to be set but ignores its value:
 
 ```properties
 spark.sql.catalog.ai=org.apache.kyuubi.spark.connector.ai.AiFunctionCatalog
 spark.sql.catalog.ai.provider=openai
 spark.sql.catalog.ai.model=llama3.3
-spark.sql.catalog.ai.openai.endpoint=http://ollama-host:11434
-spark.sql.catalog.ai.openai.apiToken=none
+spark.sql.catalog.ai.openai.baseUrl=http://ollama-host:11434/v1
+spark.sql.catalog.ai.openai.apiKey=none
 ```
 
 To use several providers or models side by side, register one catalog for each of them.
@@ -99,10 +99,10 @@ warning in the log.
 | `model`                     | (required)                  | Model used by all functions, unless overridden for a function.                                     | 1.14.0 |
 | `<func_name>.model`         | value of `model`            | Model used by the given function, e.g. `ai_gen.model` for `ai_gen`. See below for `ai_similarity`. | 1.14.0 |
 | `ai_similarity.model`       | (none)                      | Embedding model, required by `ai_similarity`, e.g. `text-embedding-3-small`.                       | 1.14.0 |
-| `openai.endpoint`           | `https://api.openai.com`    | Base URL of the OpenAI compatible server, without `/v1`.                                           | 1.14.0 |
-| `openai.apiToken`           | (none)                      | API key, required by the `openai` provider. See [API Keys](#ai-api-keys).                          | 1.14.0 |
-| `anthropic.endpoint`        | `https://api.anthropic.com` | Base URL of the Anthropic API, without `/v1`.                                                      | 1.14.0 |
-| `anthropic.apiToken`        | (none)                      | API key, required by the `anthropic` provider. See [API Keys](#ai-api-keys).                       | 1.14.0 |
+| `openai.baseUrl`            | `https://api.openai.com/v1` | Base URL of the OpenAI compatible server, usually ends with `/v1`.                                 | 1.14.0 |
+| `openai.apiKey`             | (none)                      | API key, required by the `openai` provider. See [API Keys](#ai-api-keys).                          | 1.14.0 |
+| `anthropic.baseUrl`         | `https://api.anthropic.com` | Base URL of the Anthropic API, without `/v1`.                                                      | 1.14.0 |
+| `anthropic.apiKey`          | (none)                      | API key, required by the `anthropic` provider. See [API Keys](#ai-api-keys).                       | 1.14.0 |
 | `anthropic.maxTokens`       | `4096`                      | Maximum number of output tokens per request, including thinking tokens.                            | 1.14.0 |
 | `anthropic.version`         | `2023-06-01`                | Value of the `anthropic-version` request header.                                                   | 1.14.0 |
 | `http.connectTimeout`       | `5s`                        | Timeout for connecting to the provider.                                                            | 1.14.0 |
@@ -116,7 +116,7 @@ warning in the log.
 
 ### API Keys
 
-The `openai.apiToken` and `anthropic.apiToken` options accept:
+The `openai.apiKey` and `anthropic.apiKey` options accept:
 
 1. `env:<name>`, the environment variable to read the key from
 2. `file:<path>`, the local file to read the key from
@@ -126,8 +126,12 @@ Environment variables and files are read where the function runs, usually on the
 available on every executor. For example, an environment variable can be passed to the executors by
 `spark.executorEnv.<name>`, and a file can be mounted from a Kubernetes Secret.
 
-The option names match the default `spark.redaction.regex`, so Spark redacts the values in the `SET` output
-and on the web UI. Keep `token` in the pattern if you customize it.
+The default `spark.redaction.regex` does not match the option names, so a key that is set directly is visible in
+the `SET` output, on the web UI, and in the event logs. To redact it, add `api[.]?key` to the pattern:
+
+```properties
+spark.redaction.regex=(?i)secret|password|token|access[.]?key|credential|api[.]?key
+```
 
 ## Functions
 

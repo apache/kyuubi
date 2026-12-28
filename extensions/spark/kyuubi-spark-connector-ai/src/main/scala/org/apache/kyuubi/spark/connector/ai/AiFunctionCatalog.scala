@@ -34,7 +34,7 @@ import org.apache.spark.sql.util.CaseInsensitiveStringMap
  *   spark.sql.catalog.ai=org.apache.kyuubi.spark.connector.ai.AiFunctionCatalog
  *   spark.sql.catalog.ai.provider=openai
  *   spark.sql.catalog.ai.model=gpt-4o-mini
- *   spark.sql.catalog.ai.openai.apiToken=env:OPENAI_API_KEY
+ *   spark.sql.catalog.ai.openai.apiKey=env:OPENAI_API_KEY
  * }}}
  */
 class AiFunctionCatalog extends FunctionCatalog with SupportsNamespaces {

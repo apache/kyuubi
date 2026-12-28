@@ -38,7 +38,7 @@ import org.slf4j.LoggerFactory
 case class AiConfig(
     provider: AiProvider,
     model: String,
-    endpoint: String,
+    baseUrl: String,
     apiKeySpec: String,
     analyzeSentimentModel: Option[String] = None,
     classifyModel: Option[String] = None,
@@ -99,7 +99,7 @@ case class AiConfig(
 
   override def toString: String = {
     // Redact apiKeySpec so secrets never appear in EXPLAIN output or logs.
-    s"AiConfig(provider=${provider.name}, model=$model, endpoint=$endpoint, " +
+    s"AiConfig(provider=${provider.name}, model=$model, baseUrl=$baseUrl, " +
       s"apiKey=<redacted>, cacheMaxSize=$cacheMaxSize, maxRetries=$maxRetries, " +
       s"maxConcurrencyPerExecutor=$maxConcurrencyPerExecutor)"
   }
@@ -122,11 +122,10 @@ object AiConfig {
   val OPTION_SUMMARIZE_MODEL = s"${AiFunctions.AI_SUMMARIZE}.model"
   val OPTION_TRANSLATE_MODEL = s"${AiFunctions.AI_TRANSLATE}.model"
 
-  // API keys are named "apiToken" to match the default `spark.redaction.regex`.
-  val OPTION_OPENAI_ENDPOINT = "openai.endpoint"
-  val OPTION_OPENAI_API_TOKEN = "openai.apiToken"
-  val OPTION_ANTHROPIC_ENDPOINT = "anthropic.endpoint"
-  val OPTION_ANTHROPIC_API_TOKEN = "anthropic.apiToken"
+  val OPTION_OPENAI_BASE_URL = "openai.baseUrl"
+  val OPTION_OPENAI_API_KEY = "openai.apiKey"
+  val OPTION_ANTHROPIC_BASE_URL = "anthropic.baseUrl"
+  val OPTION_ANTHROPIC_API_KEY = "anthropic.apiKey"
   val OPTION_ANTHROPIC_MAX_TOKENS = "anthropic.maxTokens"
   val OPTION_ANTHROPIC_VERSION = "anthropic.version"
 
@@ -149,10 +148,10 @@ object AiConfig {
     OPTION_SIMILARITY_MODEL,
     OPTION_SUMMARIZE_MODEL,
     OPTION_TRANSLATE_MODEL,
-    OPTION_OPENAI_ENDPOINT,
-    OPTION_OPENAI_API_TOKEN,
-    OPTION_ANTHROPIC_ENDPOINT,
-    OPTION_ANTHROPIC_API_TOKEN,
+    OPTION_OPENAI_BASE_URL,
+    OPTION_OPENAI_API_KEY,
+    OPTION_ANTHROPIC_BASE_URL,
+    OPTION_ANTHROPIC_API_KEY,
     OPTION_ANTHROPIC_MAX_TOKENS,
     OPTION_ANTHROPIC_VERSION,
     OPTION_HTTP_CONNECT_TIMEOUT,
@@ -162,8 +161,8 @@ object AiConfig {
     OPTION_RETRY_INITIAL_BACKOFF,
     OPTION_MAX_CONCURRENCY_PER_EXECUTOR).map(_.toLowerCase(Locale.ROOT))
 
-  val DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com"
-  val DEFAULT_ANTHROPIC_ENDPOINT = "https://api.anthropic.com"
+  val DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+  val DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
   val DEFAULT_ANTHROPIC_MAX_TOKENS = 4096
   val DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
   val DEFAULT_CONNECT_TIMEOUT_MS = 5000L
@@ -182,15 +181,16 @@ object AiConfig {
     val provider = AiProvider.fromName(requireNonEmptyOption(options, OPTION_PROVIDER))
     val model = requireNonEmptyOption(options, OPTION_MODEL)
 
-    val (endpoint, apiKeySpec) = provider match {
+    val (baseUrl, apiKeySpec) = provider match {
       case AiProvider.OpenAi =>
-        val ep = getOption(options, OPTION_OPENAI_ENDPOINT).getOrElse(DEFAULT_OPENAI_ENDPOINT)
-        val key = requireNonEmptyOption(options, OPTION_OPENAI_API_TOKEN)
-        (validateEndpoint(ep), key)
+        val url = getOption(options, OPTION_OPENAI_BASE_URL).getOrElse(DEFAULT_OPENAI_BASE_URL)
+        val key = requireNonEmptyOption(options, OPTION_OPENAI_API_KEY)
+        (validateBaseUrl(url), key)
       case AiProvider.Anthropic =>
-        val ep = getOption(options, OPTION_ANTHROPIC_ENDPOINT).getOrElse(DEFAULT_ANTHROPIC_ENDPOINT)
-        val key = requireNonEmptyOption(options, OPTION_ANTHROPIC_API_TOKEN)
-        (validateEndpoint(ep), key)
+        val url =
+          getOption(options, OPTION_ANTHROPIC_BASE_URL).getOrElse(DEFAULT_ANTHROPIC_BASE_URL)
+        val key = requireNonEmptyOption(options, OPTION_ANTHROPIC_API_KEY)
+        (validateBaseUrl(url), key)
     }
 
     val anthropicMaxTokens = getPositiveInt(
@@ -227,7 +227,7 @@ object AiConfig {
     AiConfig(
       provider = provider,
       model = model,
-      endpoint = endpoint,
+      baseUrl = baseUrl,
       apiKeySpec = apiKeySpec,
       analyzeSentimentModel = getOption(options, OPTION_ANALYZE_SENTIMENT_MODEL),
       classifyModel = getOption(options, OPTION_CLASSIFY_MODEL),
@@ -268,17 +268,17 @@ object AiConfig {
     }
   }
 
-  private def validateEndpoint(endpoint: String): String = {
-    val uri = URI.create(endpoint)
+  private def validateBaseUrl(baseUrl: String): String = {
+    val uri = URI.create(baseUrl)
     if (uri.getScheme == null || (!uri.getScheme.equalsIgnoreCase("http") &&
         !uri.getScheme.equalsIgnoreCase("https"))) {
       throw new IllegalArgumentException(
-        s"Invalid AI endpoint '$endpoint': scheme must be http or https")
+        s"Invalid AI base URL '$baseUrl': scheme must be http or https")
     }
     if (uri.getHost == null || uri.getHost.isEmpty) {
-      throw new IllegalArgumentException(s"Invalid AI endpoint '$endpoint': host is missing")
+      throw new IllegalArgumentException(s"Invalid AI base URL '$baseUrl': host is missing")
     }
-    endpoint
+    baseUrl
   }
 
   private def getPositiveInt(

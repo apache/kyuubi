@@ -97,7 +97,10 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       })
     server.start()
 
-    def endpoint: String = s"http://127.0.0.1:${server.getAddress.getPort}"
+    def baseUrl: String = s"http://127.0.0.1:${server.getAddress.getPort}"
+
+    // Like OPENAI_BASE_URL, it includes the version, unlike ANTHROPIC_BASE_URL
+    def openAiBaseUrl: String = s"$baseUrl/v1"
 
     def requestCount: Int = requests.size()
 
@@ -182,8 +185,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val baseOptions = Map(
         "provider" -> "openai",
         "model" -> "test-model",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k")
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k")
       withAiCatalog("llm", baseOptions ++ options)(f(server))
     }
   }
@@ -238,7 +241,9 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
             prompt ===
               "Extract the fields of the JSON encoded schema from the text below.\n" +
               "Schema: [\"name\",\"age\",\"missing\"]\n" +
-              "Output a JSON object with the names, types and nesting of the schema fields.\n" +
+              "Output a JSON object in this format, " +
+              "with each <type> replaced by a value of the type:\n" +
+              "{\"name\": <string>, \"age\": <string>, \"missing\": <string>}\n" +
               "Output null for the value of a field that is not in the text.\n" +
               "Output only the JSON.\n" +
               "Do not output a code block for the JSON.\n" +
@@ -295,8 +300,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "test-openai-key")
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "test-openai-key")
       withAiCatalog("llm", opts) {
         checkAnswer(
           sql("SELECT llm.ai.ai_analyze_sentiment('I love Kyuubi')"),
@@ -354,8 +359,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "anthropic",
         "model" -> "claude-3-5-sonnet-latest",
-        "anthropic.endpoint" -> server.endpoint,
-        "anthropic.apiToken" -> "test-anthropic-key")
+        "anthropic.baseUrl" -> server.baseUrl,
+        "anthropic.apiKey" -> "test-anthropic-key")
       withAiCatalog("claude", opts) {
         checkAnswer(sql("SELECT claude.ai.ai_analyze_sentiment('I am sad')"), Row("negative"))
         checkVariant(
@@ -397,8 +402,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "default-model",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k",
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k",
         "ai_analyze_sentiment.model" -> "sentiment-model",
         "ai_classify.model" -> "classify-model",
         "ai_extract.model" -> "extract-model",
@@ -433,8 +438,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k")
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k")
       withAiCatalog("llm", opts) {
         checkAnswer(sql("SELECT llm.ai.ai_analyze_sentiment(NULL)"), Row(null))
         checkAnswer(sql("SELECT llm.ai.ai_analyze_sentiment(CAST(NULL AS STRING))"), Row(null))
@@ -468,8 +473,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k")
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k")
       withAiCatalog("llm", opts) {
         checkAnswer(sql("SELECT llm.ai.ai_gen(CAST('hello' AS VARCHAR(10)))"), Row("ok"))
         checkVariant(
@@ -508,8 +513,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k",
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k",
         "cache.maxSize" -> "0")
       withAiCatalog("llm", opts) {
         Seq(true, false).foreach { codegenEnabled =>
@@ -539,7 +544,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     val config = AiConfig(
       provider = AiProvider.OpenAi,
       model = "m",
-      endpoint = "http://127.0.0.1:8080",
+      baseUrl = "http://127.0.0.1:8080",
       apiKeySpec = "k")
     val classify = new AiClassify(config)
     val extract = new AiExtract(config)
@@ -577,7 +582,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     val config1 = AiConfig(
       provider = AiProvider.OpenAi,
       model = "gpt-4o-mini",
-      endpoint = "http://127.0.0.1:8080",
+      baseUrl = "http://127.0.0.1:8080",
       apiKeySpec = "secret-1")
     val config2 = config1.copy(model = "gpt-4o")
 
@@ -647,7 +652,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
 
     withMockServer { _ => MockResponse(200, openAiResponse("after-serde")) } { server =>
-      val liveConfig = config1.copy(endpoint = server.endpoint)
+      val liveConfig = config1.copy(baseUrl = server.openAiBaseUrl)
       val bound = new AiGen(liveConfig).bind(oneString).asInstanceOf[AiGenBound]
       val baos = new ByteArrayOutputStream()
       val oos = new ObjectOutputStream(baos)
@@ -675,8 +680,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         val opts = Map(
           "provider" -> "openai",
           "model" -> "gpt-4o-mini",
-          "openai.endpoint" -> server.endpoint,
-          "openai.apiToken" -> s"file:${tempKeyFile.toAbsolutePath}")
+          "openai.baseUrl" -> server.openAiBaseUrl,
+          "openai.apiKey" -> s"file:${tempKeyFile.toAbsolutePath}")
         withAiCatalog("llm", opts) {
           val df = sql("SELECT llm.ai.ai_gen('hello')")
           val explained = df.queryExecution.toString
@@ -688,7 +693,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val directConfig = AiConfig(
         provider = AiProvider.OpenAi,
         model = "gpt-4o-mini",
-        endpoint = "http://127.0.0.1:8080",
+        baseUrl = "http://127.0.0.1:8080",
         apiKeySpec = secretValue)
       assert(!directConfig.toString.contains(secretValue))
       assert(directConfig.toString.contains("<redacted>"))
@@ -707,10 +712,11 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
   }
 
-  test("API token is redacted in SET output") {
-    Seq(AiConfig.OPTION_OPENAI_API_TOKEN, AiConfig.OPTION_ANTHROPIC_API_TOKEN).foreach { option =>
+  test("API key is redacted in SET output with the documented pattern") {
+    val pattern = "(?i)secret|password|token|access[.]?key|credential|api[.]?key"
+    Seq(AiConfig.OPTION_OPENAI_API_KEY, AiConfig.OPTION_ANTHROPIC_API_KEY).foreach { option =>
       val key = s"spark.sql.catalog.llm.$option"
-      withSQLConf(key -> "sk-do-not-leak") {
+      withSQLConf(key -> "sk-do-not-leak", "spark.redaction.regex" -> pattern) {
         Seq(s"SET $key", "SET").foreach { statement =>
           val values = sql(statement).collect().filter(_.getString(0) == key).map(_.getString(1))
           assert(values.length === 1)
@@ -728,8 +734,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val cachedOpts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k",
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k",
         "cache.maxSize" -> "100")
       withAiCatalog("llm_cached", cachedOpts) {
         val rows = sql(
@@ -766,8 +772,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k",
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k",
         "maxRetries" -> "2",
         "retry.initialBackoff" -> "10ms")
       withAiCatalog("llm", opts) {
@@ -782,8 +788,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k",
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k",
         "maxRetries" -> "2",
         "retry.initialBackoff" -> "10ms")
       withAiCatalog("llm", opts) {
@@ -803,8 +809,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> secretKey,
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> secretKey,
         "maxRetries" -> "3",
         "retry.initialBackoff" -> "10ms")
       withAiCatalog("llm", opts) {
@@ -832,8 +838,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k",
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k",
         "maxRetries" -> "0")
       withAiCatalog("llm", opts) {
         val refuseErr = intercept[SparkException] {
@@ -856,8 +862,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "anthropic",
         "model" -> "claude-3-5-sonnet-latest",
-        "anthropic.endpoint" -> server.endpoint,
-        "anthropic.apiToken" -> "k",
+        "anthropic.baseUrl" -> server.baseUrl,
+        "anthropic.apiKey" -> "k",
         "maxRetries" -> "0")
       withAiCatalog("claude", opts) {
         val emptyErr = intercept[SparkException] {
@@ -881,8 +887,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "test-model",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k",
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k",
         "maxRetries" -> "0")
       withAiCatalog("llm", opts) {
         val rows = sql(
@@ -901,7 +907,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         assert(findCause[AiFunctionException](e).getMessage.contains("HTTP status 401"))
       }
 
-      withAiCatalog("no_key", opts + ("openai.apiToken" -> "env:KYUUBI_NON_EXISTENT_AI_KEY_VAR")) {
+      withAiCatalog("no_key", opts + ("openai.apiKey" -> "env:KYUUBI_NON_EXISTENT_AI_KEY_VAR")) {
         val e = intercept[SparkException] {
           sql("SELECT no_key.ai.ai_mask('text')").collect()
         }
@@ -1010,10 +1016,15 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         |"tags": {"type": "array", "items": {"type": "string"}}}""".stripMargin
     withMockCatalog { prompt =>
       if (prompt.endsWith("invoice\n")) {
+        assert(prompt.contains(
+          """{"id": <string>, "currency": <enum>, "paid": <boolean>, """ +
+            """"items": [{"quantity": <integer>, "price": <number>}, ...], """ +
+            """"buyer": {"name": <string>}, "tags": [<string>, ...]}""" + "\n"))
         """{"id":123,"currency":"GBP","paid":true,"extra":1,"tags":["x"],
           |"items":[{"quantity":10.0,"price":50.10},{"quantity":null}]}""".stripMargin
       } else if (prompt.endsWith("scored\n")) {
-        assert(prompt.contains("the key \"confidence_score\""))
+        assert(prompt.contains("""{"a": {"value": <string>, "confidence_score": <number>}, """))
+        assert(prompt.contains("\"confidence_score\" is a number between 0 and 1"))
         """{"a":{"value":"x","confidence_score":0.5},"b":null}"""
       } else {
         """{"n":"ten"}"""
@@ -1058,7 +1069,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     // The first character takes two UTF-16 code units, but is one character in SQL.
     val content = new String(Character.toChars(0x1F600)) + " Invoice 123 from Acme, 123 USD"
     withMockCatalog { prompt =>
-      assert(prompt.contains("Add the key \"citations\" to each of these objects"))
+      assert(prompt.contains(""", "citations": [<string>, ...]}"""))
+      assert(prompt.contains("\"citations\" are the passages that the value is based on"))
       if (prompt.endsWith("bare\n")) {
         """{"id":"123"}"""
       } else {
@@ -1129,7 +1141,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
   }
 
   test("ai_similarity is not supported by Anthropic") {
-    val opts = Map("provider" -> "anthropic", "model" -> "m", "anthropic.apiToken" -> "k")
+    val opts = Map("provider" -> "anthropic", "model" -> "m", "anthropic.apiKey" -> "k")
     withAiCatalog("claude", opts) {
       val e = intercept[AnalysisException](sql("SELECT claude.ai.ai_similarity('a', 'b')"))
       assert(e.getMessage.contains("not supported by provider anthropic"))
@@ -1148,8 +1160,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val opts = Map(
         "provider" -> "openai",
         "model" -> "test-model",
-        "openai.endpoint" -> server.endpoint,
-        "openai.apiToken" -> "k")
+        "openai.baseUrl" -> server.openAiBaseUrl,
+        "openai.apiKey" -> "k")
       withAiCatalog("llm", opts + ("ai_similarity.model" -> "embedding-model")) {
         checkAnswer(
           sql("SELECT llm.ai.ai_similarity('same', 'same'), llm.ai.ai_similarity('a', NULL)"),
@@ -1254,7 +1266,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
   private def testConfig(provider: AiProvider, server: MockLlmServer): AiConfig = AiConfig(
     provider = provider,
     model = "test-model",
-    endpoint = server.endpoint,
+    baseUrl = if (provider == AiProvider.OpenAi) server.openAiBaseUrl else server.baseUrl,
     apiKeySpec = "k",
     maxRetries = 1,
     retryInitialBackoffMs = 1)
@@ -1399,15 +1411,15 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         Map(
           "provider" -> "openai",
           "model" -> "gpt-4o-mini",
-          "openai.endpoint" -> server.endpoint,
-          "openai.apiToken" -> "k1"))
+          "openai.baseUrl" -> server.openAiBaseUrl,
+          "openai.apiKey" -> "k1"))
       val anthropicConfs = catalogConfs(
         "anthropic_cat",
         Map(
           "provider" -> "anthropic",
           "model" -> "claude-3-5-sonnet-latest",
-          "anthropic.endpoint" -> server.endpoint,
-          "anthropic.apiToken" -> "k2"))
+          "anthropic.baseUrl" -> server.baseUrl,
+          "anthropic.apiKey" -> "k2"))
 
       withSQLConf(openAiConfs ++ anthropicConfs: _*) {
         try {
@@ -1484,6 +1496,15 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     def parse(props: Map[String, String]): AiConfig =
       AiConfig.fromOptions(new CaseInsensitiveStringMap(props.asJava))
 
+    Seq(
+      "openai" -> "https://api.openai.com/v1",
+      "anthropic" -> "https://api.anthropic.com").foreach {
+      case (provider, baseUrl) =>
+        val config =
+          parse(Map("provider" -> provider, "model" -> "m", s"$provider.apiKey" -> "k"))
+        assert(config.baseUrl === baseUrl)
+    }
+
     intercept[IllegalArgumentException] {
       parse(Map.empty)
     }
@@ -1500,14 +1521,14 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       parse(Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.apiToken" -> "k",
-        "openai.endpoint" -> "ftp://invalid.host"))
+        "openai.apiKey" -> "k",
+        "openai.baseUrl" -> "ftp://invalid.host"))
     }
     intercept[IllegalArgumentException] {
       parse(Map(
         "provider" -> "openai",
         "model" -> "gpt-4o-mini",
-        "openai.apiToken" -> "k",
+        "openai.apiKey" -> "k",
         "maxConcurrencyPerExecutor" -> "0"))
     }
 
@@ -1518,7 +1539,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         Map(
           "provider" -> "openai",
           "model" -> "gpt-4o-mini",
-          "openai.apiToken" -> "k").asJava))
+          "openai.apiKey" -> "k").asJava))
     assert(catalog.name() === "test")
     assert(catalog.defaultNamespace().toSeq === Seq("ai"))
     assert(catalog.namespaceExists(Array("ai")))
@@ -1542,7 +1563,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         val options = Map(
           "PROVIDER" -> "openai",
           "model" -> "gpt-4o-mini",
-          "openai.apiToken" -> "k",
+          "openai.apiKey" -> "k",
           "anthropic.maxTokens" -> "1024") ++ extraOptions
         AiConfig.fromOptions(new CaseInsensitiveStringMap(options.asJava))
       }
@@ -1563,7 +1584,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
    *
    * Optional env vars:
    *   - KYUUBI_AI_TEST_PROVIDER: "openai" (default) or "anthropic"
-   *   - KYUUBI_AI_TEST_ENDPOINT: base URL without "/v1" (e.g. http://localhost:11434 for Ollama)
+   *   - KYUUBI_AI_TEST_BASE_URL: base URL, with "/v1" for openai (e.g.
+   *     http://localhost:11434/v1 for Ollama), and without it for anthropic
    */
   test("live LLM smoke test for all AI functions") {
     val modelOpt = sys.env.get("KYUUBI_AI_TEST_MODEL").map(_.trim).filter(_.nonEmpty)
@@ -1574,20 +1596,20 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
 
     val provider = AiProvider.fromName(
       sys.env.getOrElse("KYUUBI_AI_TEST_PROVIDER", AiProvider.OpenAi.name))
-    val endpointOpt = sys.env.get("KYUUBI_AI_TEST_ENDPOINT").map(_.trim).filter(_.nonEmpty)
+    val baseUrlOpt = sys.env.get("KYUUBI_AI_TEST_BASE_URL").map(_.trim).filter(_.nonEmpty)
 
-    val (endpointKey, apiKeyOption) = provider match {
+    val (baseUrlOption, apiKeyOption) = provider match {
       case AiProvider.OpenAi =>
-        (AiConfig.OPTION_OPENAI_ENDPOINT, AiConfig.OPTION_OPENAI_API_TOKEN)
+        (AiConfig.OPTION_OPENAI_BASE_URL, AiConfig.OPTION_OPENAI_API_KEY)
       case AiProvider.Anthropic =>
-        (AiConfig.OPTION_ANTHROPIC_ENDPOINT, AiConfig.OPTION_ANTHROPIC_API_TOKEN)
+        (AiConfig.OPTION_ANTHROPIC_BASE_URL, AiConfig.OPTION_ANTHROPIC_API_KEY)
     }
 
     val baseOptions = Map(
       AiConfig.OPTION_PROVIDER -> provider.name,
       AiConfig.OPTION_MODEL -> modelOpt.get,
       apiKeyOption -> s"${AiConfig.ENV_SECRET_PREFIX}KYUUBI_AI_TEST_API_KEY")
-    val options = endpointOpt.map(ep => baseOptions + (endpointKey -> ep)).getOrElse(baseOptions)
+    val options = baseUrlOpt.map(ep => baseOptions + (baseUrlOption -> ep)).getOrElse(baseOptions)
 
     withAiCatalog("live_llm", options) {
       try {
@@ -1614,6 +1636,19 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           .collect().head
         assert(extracted.getString(0).contains("John"), s"Unexpected result: $extracted")
         assert(extracted.getInt(1) === 25, s"Unexpected result: $extracted")
+
+        Seq(
+          "map('mode', 'precision')",
+          "map('enableCitations', 'true', 'enableConfidenceScores', 'true')").foreach { opts =>
+          val row = sql(
+            s"""SELECT r:response.person.name.value::string, r:response.ids[0].value::string,
+               |  r:error_message::string FROM (
+               |  SELECT live_llm.ai.ai_extract('Invoice 123 was issued to John Doe',
+               |    '{"person": {"type": "object", "properties": {"name": {"type": "string"}}},
+               |      "ids": {"type": "array", "items": {"type": "string"}}}',
+               |    $opts) AS r)""".stripMargin).collect().head
+          assert(row === Row("John Doe", "123", null), s"Unexpected result with $opts")
+        }
 
         val grammarInput = "I are happy. What you doing?"
         val fixed = sql(s"SELECT live_llm.ai.ai_fix_grammar('$grammarInput')")

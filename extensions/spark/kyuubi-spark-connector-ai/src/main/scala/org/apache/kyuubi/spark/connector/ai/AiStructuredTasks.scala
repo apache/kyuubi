@@ -362,10 +362,30 @@ private[ai] object ExtractTask {
     }
   }
 
+  /**
+   * Returns the format of the response, e.g. `{"name": <string>, "ids": [<integer>, ...]}`. With
+   * only the schema, models often output its structure, e.g. `{"name": {"type": "string", ...}}`.
+   */
+  private def outputFormat(fieldType: FieldType, options: AiFunctionOptions): String =
+    fieldType match {
+      case ObjectField(fields) =>
+        fields.map { case (name, child) =>
+          s"${mapper.writeValueAsString(name)}: ${outputFormat(child, options)}"
+        }.mkString("{", ", ", "}")
+      case ArrayField(items) => s"[${outputFormat(items, options)}, ...]"
+      case ScalarField(typeName, _) if options.enableConfidenceScores || options.enableCitations =>
+        val confidenceScore =
+          if (options.enableConfidenceScores) s""", "$CONFIDENCE_SCORE": <number>""" else ""
+        val citations = if (options.enableCitations) s""", "$CITATIONS": [<string>, ...]""" else ""
+        s"""{"$VALUE": <$typeName>$confidenceScore$citations}"""
+      case ScalarField(typeName, _) => s"<$typeName>"
+    }
+
   /** @param draft the previous response of the model to be reviewed */
   def prompt(
       content: String,
       schema: JsonNode,
+      fields: ObjectField,
       options: AiFunctionOptions,
       draft: Option[String] = None): String = {
     val review = draft.map { json =>
@@ -373,23 +393,16 @@ private[ai] object ExtractTask {
         "The draft is a previous result as a JSON string. Check it against the text, " +
         "correct the wrong values, and add the missing values and array items.\n"
     }.getOrElse("")
-    val scalarObject =
-      if (options.enableConfidenceScores || options.enableCitations) {
-        s"""Output each scalar value as a JSON object with the key "$VALUE" set to the value.\n"""
-      } else {
-        ""
-      }
     val confidenceScore =
       if (options.enableConfidenceScores) {
-        s"""Add the key "$CONFIDENCE_SCORE" to each of these objects, """ +
-          "a number between 0 and 1 for how certain the value is.\n"
+        s""""$CONFIDENCE_SCORE" is a number between 0 and 1 for how certain the value is.\n"""
       } else {
         ""
       }
     val citations =
       if (options.enableCitations) {
-        s"""Add the key "$CITATIONS" to each of these objects, a JSON array of the passages """ +
-          "that the value is based on, each copied exactly from the text.\n"
+        s""""$CITATIONS" are the passages that the value is based on, """ +
+          "each copied exactly from the text.\n"
       } else {
         ""
       }
@@ -397,8 +410,8 @@ private[ai] object ExtractTask {
       s"Schema: ${mapper.writeValueAsString(schema)}\n" +
       AiFunctionOptions.instructionsPrompt(options) +
       review +
-      "Output a JSON object with the names, types and nesting of the schema fields.\n" +
-      scalarObject +
+      "Output a JSON object in this format, with each <type> replaced by a value of the type:\n" +
+      outputFormat(fields, options) + "\n" +
       confidenceScore +
       citations +
       "Output null for the value of a field that is not in the text.\n" +

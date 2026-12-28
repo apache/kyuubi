@@ -111,10 +111,12 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
     val taskOptions = ExtractTask.options(options)
     val schemaJson = AiJson.parseArgument("schema", schema)
     val parsedSchema = ExtractTask.parseSchema(schemaJson)
-    val draft = completion(extractModel, ExtractTask.prompt(content, schemaJson, taskOptions))
+    val draft =
+      completion(extractModel, ExtractTask.prompt(content, schemaJson, parsedSchema, taskOptions))
     val response =
       if (taskOptions.mode.isDefined) {
-        val prompt = ExtractTask.prompt(content, schemaJson, taskOptions, Some(draft))
+        val prompt =
+          ExtractTask.prompt(content, schemaJson, parsedSchema, taskOptions, Some(draft))
         completion(extractModel, prompt)
       } else {
         draft
@@ -218,7 +220,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
   protected def generateEmbedding(model: String, text: String): Array[Float]
 
   protected def buildUri(path: String): URI = {
-    val base = config.endpoint.stripSuffix("/")
+    val base = config.baseUrl.stripSuffix("/")
     val suffix = if (path.startsWith("/")) path else "/" + path
     URI.create(base + suffix)
   }
@@ -383,7 +385,7 @@ object AbstractAiClient {
 
   val SENTIMENTS: Set[String] = Set("positive", "negative", "neutral", "mixed")
 
-  // Unauthorized, Forbidden, Not Found, caused by a wrong API key, endpoint, or model
+  // Unauthorized, Forbidden, Not Found, caused by a wrong API key, base URL, or model
   private val CONFIG_ERRORS: Set[Int] = Set(401, 403, 404)
 
   // Request Timeout, Conflict, Too Many Requests
@@ -396,8 +398,8 @@ object AbstractAiClient {
 
 class OpenAiClient(config: AiConfig) extends AbstractAiClient(config) {
 
-  private val chatCompletionsUri: URI = buildUri("/v1/chat/completions")
-  private val embeddingsUri: URI = buildUri("/v1/embeddings")
+  private val chatCompletionsUri: URI = buildUri("/chat/completions")
+  private val embeddingsUri: URI = buildUri("/embeddings")
 
   override protected def generateCompletion(model: String, prompt: String): String = {
     val bodyNode = objectMapper.createObjectNode()
