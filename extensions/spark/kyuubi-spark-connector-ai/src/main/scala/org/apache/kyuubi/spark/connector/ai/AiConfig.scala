@@ -59,13 +59,17 @@ case class AiConfig(
     maxConcurrencyPerExecutor: Int = AiConfig.DEFAULT_MAX_CONCURRENCY_PER_EXECUTOR)
   extends Serializable {
 
+  apiKeySpec.trim match {
+    case AiConfig.ENV_SECRET_PREFIX =>
+      throw new IllegalArgumentException("Environment variable name for API key must not be empty")
+    case AiConfig.FILE_SECRET_PREFIX =>
+      throw new IllegalArgumentException("File path for API key must not be empty")
+    case _ =>
+  }
+
   def resolveApiKey(): String = {
     if (apiKeySpec.startsWith(AiConfig.ENV_SECRET_PREFIX)) {
       val envName = apiKeySpec.substring(AiConfig.ENV_SECRET_PREFIX.length).trim
-      if (envName.isEmpty) {
-        throw new IllegalArgumentException(
-          "Environment variable name for API key must not be empty")
-      }
       val value = Option(System.getenv(envName)).map(_.trim).filter(_.nonEmpty)
       value.getOrElse {
         throw new AiFunctionException(
@@ -74,9 +78,6 @@ case class AiConfig(
       }
     } else if (apiKeySpec.startsWith(AiConfig.FILE_SECRET_PREFIX)) {
       val pathStr = apiKeySpec.substring(AiConfig.FILE_SECRET_PREFIX.length).trim
-      if (pathStr.isEmpty) {
-        throw new IllegalArgumentException("File path for API key must not be empty")
-      }
       try {
         val content = Files.readString(Paths.get(pathStr), StandardCharsets.UTF_8).trim
         if (content.isEmpty) {
@@ -98,8 +99,10 @@ case class AiConfig(
   }
 
   override def toString: String = {
-    // Redact apiKeySpec so secrets never appear in EXPLAIN output or logs.
-    s"AiConfig(provider=${provider.name}, model=$model, baseUrl=$baseUrl, " +
+    // Redact apiKeySpec and the user info of baseUrl so secrets never appear in EXPLAIN output or
+    // logs.
+    val redactedBaseUrl = baseUrl.replaceFirst("//[^/]*@", "//<redacted>@")
+    s"AiConfig(provider=${provider.name}, model=$model, baseUrl=$redactedBaseUrl, " +
       s"apiKey=<redacted>, cacheMaxSize=$cacheMaxSize, maxRetries=$maxRetries, " +
       s"maxConcurrencyPerExecutor=$maxConcurrencyPerExecutor)"
   }
@@ -277,6 +280,9 @@ object AiConfig {
     }
     if (uri.getHost == null || uri.getHost.isEmpty) {
       throw new IllegalArgumentException(s"Invalid AI base URL '$baseUrl': host is missing")
+    }
+    if (uri.getRawQuery != null || uri.getRawFragment != null) {
+      throw new IllegalArgumentException("AI base URL must not contain a query or fragment")
     }
     baseUrl
   }

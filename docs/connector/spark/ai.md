@@ -207,6 +207,8 @@ SELECT comment, r:response[0].value::string AS label, r:error_message::string AS
 FROM (SELECT comment, ai.ai_classify(comment, '["praise", "complaint"]') AS r FROM reviews);
 ```
 
+`confidence_score` is estimated by the model itself, so it is not a calibrated probability.
+
 `options` is a map of strings. Options which are not listed below are rejected.
 
 If the `version` option is omitted, the default version in the tables below is used. A new version supported by a
@@ -248,13 +250,11 @@ SELECT ai.ai_classify(
 a field is `string`, `integer`, `number`, `boolean`, `enum` with `labels`, `object` with `properties`, or `array`
 with `items`. A field can have a `description`. `content` is a string or a variant.
 
-|          Option          | Default |                                        Meaning                                         |
-|--------------------------|---------|----------------------------------------------------------------------------------------|
-| `version`                | `2.1`   | Version of the function, only `2.1` is supported.                                      |
-| `instructions`           | (none)  | Description of the task to improve the result.                                         |
-| `enableConfidenceScores` | `false` | Whether to return a `confidence_score` between 0 and 1 for each value.                 |
-| `enableCitations`        | `false` | Whether to return the passages that each value is based on.                            |
-| `mode`                   | (none)  | `precision` sends a second request to review the first result, which doubles the cost. |
+|          Option          | Default |                                Meaning                                 |
+|--------------------------|---------|------------------------------------------------------------------------|
+| `version`                | `2.1`   | Version of the function, only `2.1` is supported.                      |
+| `instructions`           | (none)  | Description of the task to improve the result.                         |
+| `enableConfidenceScores` | `false` | Whether to return a `confidence_score` between 0 and 1 for each value. |
 
 ```sql
 SELECT ai.ai_extract('John is 25 years old', '["name", "age"]');
@@ -268,18 +268,8 @@ FROM (
 -- John	25
 ```
 
-The value of a field that is not found is null.
-
-With `enableCitations`, each value has the `citation_ids` of its passages in `metadata.citations`, and `start` and
-`stop` are 0-based character offsets into the content, `stop` is exclusive. The content must be a string.
-
-```sql
-SELECT ai.ai_extract('John is 25 years old', '["name"]', map('enableCitations', 'true'));
--- {"error_message":null,"metadata":{"chunk_type":"span","citations":[{"id":0,"start":0,"stop":4}],"version":"2.1"},"response":{"name":{"citation_ids":[0],"value":"John"}}}
-```
-
-The passages are quoted by the model and located by the connector. A quote that is not in the content is dropped,
-so `citation_ids` can be empty, and a quote that occurs more than once refers to the first occurrence.
+The value of a field that is not found is null. An `integer` is limited to 64 bits, so use `string` for longer
+numbers, such as IDs.
 
 (ai-mask)=
 
@@ -300,9 +290,11 @@ SELECT ai.ai_mask('Contact John at john@example.com', array('NAME', 'EMAIL_ADDRE
 Different values of the same type are numbered, such as `[NAME_1]` and `[NAME_2]`.
 
 ```{warning}
-The sensitive data is detected by the model, which may miss some of it. The unmasked content is sent to the
-provider.
+The masked text is written by the model, which may miss some of the sensitive data, or change other parts of
+the text. The unmasked content is sent to the provider.
 ```
+
+`error_message` does not include the error text of the provider, because it may quote the unmasked content.
 
 ### Calling Functions by Short Names
 
@@ -325,10 +317,9 @@ SELECT ai_gen('Tell me a joke');
 
 ## Performance and Cost
 
-1. Each row sends one request, or two for `ai_similarity` and the `precision` mode of `ai_extract`, unless the
-   response is cached. Filter the rows before calling the functions,
-   and save the results to a table if they are used more than once, because running the query again may
-   call the LLM again.
+1. Each row sends one request, or two for `ai_similarity`, unless the response is cached. Filter the rows before
+   calling the functions, and save the results to a table if they are used more than once, because running the
+   query again may call the LLM again.
 2. The cache is kept in the memory of each executor, and is not shared between executors.
 3. `maxConcurrencyPerExecutor` applies to each executor and each distinct catalog configuration. It is neither
    a limit for the whole application nor a rate limit. A task sends one request at a time, so an executor sends
@@ -345,7 +336,8 @@ SELECT ai_gen('Tell me a joke');
 1. For the functions that do not return a variant, the query fails if a request still fails after the retries, the model
    refuses to answer, or the response is truncated. If a response from Anthropic is truncated, increase
    `anthropic.maxTokens`. The functions that return a variant report these errors in the row, and only fail the
-   query for errors that affect all rows, i.e. a missing API key, or HTTP status 401, 403, and 404.
+   query for errors that affect all rows, i.e. a missing API key, a redirect (HTTP status 3xx), or HTTP
+   status 401, 402, 403, 404, 405, and 407.
 2. Except for `ai_similarity`, the results are not deterministic, so Spark does not allow the functions in
    `ORDER BY` or inside aggregate functions, such as `count(ai.ai_gen(text))`. Call the function in a subquery first:
 

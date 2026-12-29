@@ -93,6 +93,7 @@ object AiFunctions {
 
   private[ai] def checkOptionsArg(funcName: String, inputType: StructType, index: Int): Unit = {
     inputType.fields(index).dataType match {
+      case NullType =>
       case MapType(keyType, valueType, _)
           if isStringCompatible(keyType) && isStringCompatible(valueType) =>
       case dataType =>
@@ -154,7 +155,15 @@ abstract class AiScalarFunction[R](protected val config: AiConfig) extends Scala
       Map.empty
     } else {
       val options = input.getMap(ordinal)
-      toStringSeq(options.keyArray()).zip(toStringSeq(options.valueArray())).toMap
+      val keys = options.keyArray()
+      val values = options.valueArray()
+      (0 until options.numElements()).iterator.map { i =>
+        val key = keys.getUTF8String(i).toString
+        if (values.isNullAt(i)) {
+          throw new IllegalArgumentException(s"Option '$key' of ${name()} must not be null")
+        }
+        key -> values.getUTF8String(i).toString
+      }.toMap
     }
   }
 
@@ -235,12 +244,12 @@ abstract class AiClassifyBound(config: AiConfig) extends AiScalarFunction[Varian
   protected def classify(
       input: InternalRow,
       content: => String,
-      options: => Map[String, String]): VariantVal =
+      options: AiFunctionOptions = ClassifyTask.DEFAULT_OPTIONS): VariantVal =
     AiResult.toVariant(ClassifyTask.VERSION) {
       if (input.isNullAt(0) || input.isNullAt(1)) {
         AiResult.NULL
       } else {
-        AiResult(client().classify(content, input.getString(1), options))
+        client().classify(content, input.getString(1), options)
       }
     }
 }
@@ -249,7 +258,7 @@ class AiClassifyStringBound(config: AiConfig) extends AiClassifyBound(config) {
   override def inputTypes(): Array[DataType] = Array(StringType, StringType)
 
   override def produceResult(input: InternalRow): VariantVal =
-    classify(input, input.getString(0), Map.empty)
+    classify(input, input.getString(0))
 }
 
 class AiClassifyStringWithOptionsBound(config: AiConfig) extends AiClassifyBound(config) {
@@ -257,14 +266,14 @@ class AiClassifyStringWithOptionsBound(config: AiConfig) extends AiClassifyBound
     Array(StringType, StringType, AiFunctions.STRING_MAP_TYPE)
 
   override def produceResult(input: InternalRow): VariantVal =
-    classify(input, input.getString(0), getOptions(input, 2))
+    classify(input, input.getString(0), ClassifyTask.options(getOptions(input, 2)))
 }
 
 class AiClassifyVariantBound(config: AiConfig) extends AiClassifyBound(config) {
   override def inputTypes(): Array[DataType] = Array(VariantType, StringType)
 
   override def produceResult(input: InternalRow): VariantVal =
-    classify(input, input.getVariant(0).toString, Map.empty)
+    classify(input, input.getVariant(0).toString)
 }
 
 class AiClassifyVariantWithOptionsBound(config: AiConfig) extends AiClassifyBound(config) {
@@ -272,7 +281,7 @@ class AiClassifyVariantWithOptionsBound(config: AiConfig) extends AiClassifyBoun
     Array(VariantType, StringType, AiFunctions.STRING_MAP_TYPE)
 
   override def produceResult(input: InternalRow): VariantVal =
-    classify(input, input.getVariant(0).toString, getOptions(input, 2))
+    classify(input, input.getVariant(0).toString, ClassifyTask.options(getOptions(input, 2)))
 }
 
 class AiExtract(config: AiConfig) extends UnboundFunction {
@@ -305,7 +314,7 @@ abstract class AiExtractBound(config: AiConfig) extends AiScalarFunction[Variant
   protected def extract(
       input: InternalRow,
       content: => String,
-      options: => Map[String, String]): VariantVal =
+      options: AiFunctionOptions = ExtractTask.DEFAULT_OPTIONS): VariantVal =
     AiResult.toVariant(ExtractTask.VERSION) {
       if (input.isNullAt(0) || input.isNullAt(1)) {
         AiResult.NULL
@@ -319,7 +328,7 @@ class AiExtractStringBound(config: AiConfig) extends AiExtractBound(config) {
   override def inputTypes(): Array[DataType] = Array(StringType, StringType)
 
   override def produceResult(input: InternalRow): VariantVal =
-    extract(input, input.getString(0), Map.empty)
+    extract(input, input.getString(0))
 }
 
 class AiExtractStringWithOptionsBound(config: AiConfig) extends AiExtractBound(config) {
@@ -327,28 +336,22 @@ class AiExtractStringWithOptionsBound(config: AiConfig) extends AiExtractBound(c
     Array(StringType, StringType, AiFunctions.STRING_MAP_TYPE)
 
   override def produceResult(input: InternalRow): VariantVal =
-    extract(input, input.getString(0), getOptions(input, 2))
+    extract(input, input.getString(0), ExtractTask.options(getOptions(input, 2)))
 }
 
 class AiExtractVariantBound(config: AiConfig) extends AiExtractBound(config) {
   override def inputTypes(): Array[DataType] = Array(VariantType, StringType)
 
   override def produceResult(input: InternalRow): VariantVal =
-    extract(input, input.getVariant(0).toString, Map.empty)
+    extract(input, input.getVariant(0).toString)
 }
 
 class AiExtractVariantWithOptionsBound(config: AiConfig) extends AiExtractBound(config) {
   override def inputTypes(): Array[DataType] =
     Array(VariantType, StringType, AiFunctions.STRING_MAP_TYPE)
 
-  override def produceResult(input: InternalRow): VariantVal = {
-    val options = getOptions(input, 2)
-    if (ExtractTask.options(options).enableCitations) {
-      throw new IllegalArgumentException(
-        s"Option '${AiFunctionOptions.ENABLE_CITATIONS}' requires a STRING content")
-    }
-    extract(input, input.getVariant(0).toString, options)
-  }
+  override def produceResult(input: InternalRow): VariantVal =
+    extract(input, input.getVariant(0).toString, ExtractTask.options(getOptions(input, 2)))
 }
 
 class AiFixGrammar(config: AiConfig) extends UnboundFunction {
@@ -435,13 +438,13 @@ abstract class AiMaskBound(config: AiConfig) extends AiScalarFunction[VariantVal
   protected def mask(
       input: InternalRow,
       classifiers: => Seq[String],
-      options: => Map[String, String]): VariantVal =
+      options: Map[String, String]): VariantVal =
     AiResult.toVariant(MaskTask.VERSION) {
       MaskTask.validateOptions(options)
       if (input.isNullAt(0) || input.getUTF8String(0).numBytes() == 0) {
         AiResult.NULL
       } else {
-        AiResult(TextNode.valueOf(client().mask(input.getString(0), classifiers)))
+        TextNode.valueOf(client().mask(input.getString(0), classifiers))
       }
     }
 

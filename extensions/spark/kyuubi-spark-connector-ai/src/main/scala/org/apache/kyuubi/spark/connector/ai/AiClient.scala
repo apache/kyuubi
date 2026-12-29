@@ -19,11 +19,11 @@ package org.apache.kyuubi.spark.connector.ai
 
 import java.io.IOException
 import java.net.URI
-import java.net.http.{HttpClient, HttpRequest, HttpResponse}
+import java.net.http.{HttpClient, HttpRequest, HttpResponse, HttpTimeoutException}
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.Locale
-import java.util.concurrent.{ExecutionException, Semaphore}
+import java.util.concurrent.{ExecutionException, Semaphore, TimeoutException, TimeUnit}
 
 import scala.annotation.tailrec
 import scala.jdk.CollectionConverters._
@@ -36,8 +36,12 @@ import com.google.common.util.concurrent.UncheckedExecutionException
 
 trait AiClient {
   def analyzeSentiment(text: String): Option[String]
-  def classify(content: String, labels: String, options: Map[String, String]): JsonNode
-  def extract(content: String, schema: String, options: Map[String, String]): AiResult
+  def classify(content: String, labels: String, options: Map[String, String]): JsonNode =
+    classify(content, labels, ClassifyTask.options(options))
+  def extract(content: String, schema: String, options: Map[String, String]): JsonNode =
+    extract(content, schema, ExtractTask.options(options))
+  private[ai] def classify(content: String, labels: String, options: AiFunctionOptions): JsonNode
+  private[ai] def extract(content: String, schema: String, options: AiFunctionOptions): JsonNode
   def fixGrammar(text: String): String
   def generate(prompt: String): String
   def mask(content: String, classifiers: Seq[String]): String
@@ -89,39 +93,34 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
         "Output only the label.\n" +
         "=====\n" +
         text + "\n"
-    Some(completion(analyzeSentimentModel, prompt).trim.toLowerCase(Locale.ROOT))
-      .filter(AbstractAiClient.SENTIMENTS.contains)
+    val response = completion(analyzeSentimentModel, prompt)
+    // Models may add punctuation or Markdown, e.g. `**Positive**.`
+    val label = response.toLowerCase(Locale.ROOT).replaceAll("^[^a-z]+|[^a-z]+$", "")
+    val sentiment = Some(label).filter(AbstractAiClient.SENTIMENTS.contains)
+    if (sentiment.isEmpty) {
+      discardCompletion(analyzeSentimentModel, prompt, response)
+    }
+    sentiment
   }
 
-  override def classify(
+  override private[ai] def classify(
       content: String,
       labels: String,
-      options: Map[String, String]): JsonNode = {
-    val taskOptions = ClassifyTask.options(options)
+      options: AiFunctionOptions): JsonNode = {
     val labelsJson = AiJson.parseArgument("labels", labels)
     val labelNames = ClassifyTask.labelNames(labelsJson)
-    val prompt = ClassifyTask.prompt(content, labelsJson, taskOptions)
-    ClassifyTask.parse(completion(classifyModel, prompt), labelNames, taskOptions)
+    val prompt = ClassifyTask.prompt(content, labelsJson, options)
+    structuredCompletion(classifyModel, prompt)(ClassifyTask.parse(_, labelNames, options))
   }
 
-  override def extract(
+  override private[ai] def extract(
       content: String,
       schema: String,
-      options: Map[String, String]): AiResult = {
-    val taskOptions = ExtractTask.options(options)
+      options: AiFunctionOptions): JsonNode = {
     val schemaJson = AiJson.parseArgument("schema", schema)
     val parsedSchema = ExtractTask.parseSchema(schemaJson)
-    val draft =
-      completion(extractModel, ExtractTask.prompt(content, schemaJson, parsedSchema, taskOptions))
-    val response =
-      if (taskOptions.mode.isDefined) {
-        val prompt =
-          ExtractTask.prompt(content, schemaJson, parsedSchema, taskOptions, Some(draft))
-        completion(extractModel, prompt)
-      } else {
-        draft
-      }
-    ExtractTask.parse(content, response, parsedSchema, taskOptions)
+    val prompt = ExtractTask.prompt(content, schemaJson, parsedSchema, options)
+    structuredCompletion(extractModel, prompt)(ExtractTask.parse(_, parsedSchema, options))
   }
 
   override def fixGrammar(text: String): String = {
@@ -139,8 +138,12 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
 
   override def mask(content: String, classifiers: Seq[String]): String = {
     val names = MaskTask.validateClassifiers(classifiers)
-    val response = completion(maskModel, MaskTask.prompt(content, names))
-    MaskTask.mask(content, response, names)
+    try {
+      completion(maskModel, MaskTask.prompt(content, names))
+    } catch {
+      // The provider may quote the unmasked content.
+      case e: AiFunctionException => throw e.withoutProviderMessage
+    }
   }
 
   override def similarity(text1: String, text2: String): Float = {
@@ -182,6 +185,22 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
 
   private def completion(model: String, prompt: String): String =
     cached(completionCache, (model, prompt))(generateCompletion(model, prompt))
+
+  private def structuredCompletion[T](model: String, prompt: String)(parse: String => T): T = {
+    val response = completion(model, prompt)
+    try {
+      parse(response)
+    } catch {
+      case e: AiFunctionException =>
+        discardCompletion(model, prompt, response)
+        throw e
+    }
+  }
+
+  private def discardCompletion(model: String, prompt: String, response: String): Unit = {
+    // A concurrent retry may have already cached a different response.
+    completionCache.foreach(_.asMap().remove((model, prompt), response))
+  }
 
   private def embedding(model: String, text: String): Array[Float] =
     cached(embeddingCache, (model, text))(generateEmbedding(model, text))
@@ -234,7 +253,15 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       .timeout(Duration.ofMillis(config.requestTimeoutMs))
       .header("Content-Type", AbstractAiClient.CONTENT_TYPE_JSON_UTF8)
       .POST(HttpRequest.BodyPublishers.ofString(requestBody, StandardCharsets.UTF_8))
-    headers.foreach { case (k, v) => requestBuilder.header(k, v) }
+    headers.foreach { case (name, value) =>
+      try {
+        requestBuilder.header(name, value)
+      } catch {
+        // The JDK exception includes the header value, which may be the API key.
+        case _: IllegalArgumentException =>
+          throw new AiFunctionException(s"Invalid HTTP header '$name'", affectsAllRows = true)
+      }
+    }
     val request = requestBuilder.build()
 
     var attempt = 0
@@ -248,6 +275,23 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       }
     }
     throw new AssertionError("Unreachable")
+  }
+
+  private def sendRequest(request: HttpRequest): HttpResponse[String] = {
+    // JDK-8208693 (26): extended request timeouts to cover the response body.
+    val future =
+      httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+    try {
+      future.get(config.requestTimeoutMs, TimeUnit.MILLISECONDS)
+    } catch {
+      case _: TimeoutException =>
+        future.cancel(true)
+        throw new HttpTimeoutException(s"AI request timed out after ${config.requestTimeoutMs} ms")
+      case e: InterruptedException =>
+        future.cancel(true)
+        throw e
+      case e: ExecutionException => throw e.getCause
+    }
   }
 
   private def executeOnce(
@@ -266,8 +310,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
     }
 
     try {
-      val response =
-        httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+      val response = sendRequest(request)
       val status = response.statusCode()
       if (status >= 200 && status < 300) {
         Right(response.body())
@@ -275,9 +318,9 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
         Left(computeRetryDelayMs(response, attempt))
       } else {
         throw new AiFunctionException(
-          s"Request to AI provider at $uri for model $model failed with HTTP status $status" +
-            extractErrorMessage(response.body()).map(": " + _).getOrElse(""),
-          affectsAllRows = AbstractAiClient.CONFIG_ERRORS.contains(status))
+          s"Request to AI provider at $uri for model $model failed with HTTP status $status",
+          affectsAllRows = AbstractAiClient.isConfigError(status),
+          providerMessage = extractErrorMessage(response.body()))
       }
     } catch {
       case e: InterruptedException =>
@@ -326,7 +369,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       try {
         val seconds = retryAfterHeader.get().trim.toLong
         if (seconds >= 0) {
-          return Math.min(seconds * 1000L, AbstractAiClient.MAX_RETRY_BACKOFF_MS)
+          return Math.min(TimeUnit.SECONDS.toMillis(seconds), AbstractAiClient.MAX_RETRY_BACKOFF_MS)
         }
       } catch {
         case _: NumberFormatException => // fall back to exponential backoff
@@ -337,8 +380,8 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
 
   private def computeExponentialBackoffMs(attempt: Int): Long = {
     val shift = Math.min(attempt, 16)
-    val delay = config.retryInitialBackoffMs * (1L << shift)
-    Math.min(delay, AbstractAiClient.MAX_RETRY_BACKOFF_MS)
+    val initial = Math.min(config.retryInitialBackoffMs, AbstractAiClient.MAX_RETRY_BACKOFF_MS)
+    Math.min(initial << shift, AbstractAiClient.MAX_RETRY_BACKOFF_MS)
   }
 
   private def sleepBeforeRetry(delayMs: Long, uri: URI, model: String): Unit = {
@@ -385,11 +428,16 @@ object AbstractAiClient {
 
   val SENTIMENTS: Set[String] = Set("positive", "negative", "neutral", "mixed")
 
-  // Unauthorized, Forbidden, Not Found, caused by a wrong API key, base URL, or model
-  private val CONFIG_ERRORS: Set[Int] = Set(401, 403, 404)
+  // Unauthorized, Payment Required, Forbidden, Not Found, Method Not Allowed, Proxy Authentication
+  // Required, caused by the account, API key, base URL, model, or proxy
+  private val CONFIG_ERRORS: Set[Int] = Set(401, 402, 403, 404, 405, 407)
 
   // Request Timeout, Conflict, Too Many Requests
   private val RETRYABLE_CLIENT_ERRORS: Set[Int] = Set(408, 409, 429)
+
+  // Redirects are not followed, so a 3xx means a wrong base URL.
+  private def isConfigError(status: Int): Boolean =
+    CONFIG_ERRORS.contains(status) || (status >= 300 && status < 400)
 
   // All 5xx are retryable, including the non-standard 529 (overloaded) used by Anthropic.
   def isRetryableStatus(status: Int): Boolean =
@@ -408,7 +456,6 @@ class OpenAiClient(config: AiConfig) extends AbstractAiClient(config) {
     val userMessage = messages.addObject()
     userMessage.put("role", "user")
     userMessage.put("content", prompt)
-    bodyNode.put("seed", 0)
 
     val root = post(chatCompletionsUri, bodyNode, model)
     val choices = if (root != null) root.path("choices") else null
@@ -420,24 +467,38 @@ class OpenAiClient(config: AiConfig) extends AbstractAiClient(config) {
     val choice = choices.get(0)
     val message = choice.path("message")
     val refusal = message.path("refusal")
-    if (!refusal.isMissingNode && !refusal.isNull) {
+    if (refusal.isTextual && refusal.asText().nonEmpty) {
       throw new AiFunctionException(
-        s"AI provider at $chatCompletionsUri for model $model refused to generate response: " +
-          refusal.asText())
+        s"AI provider at $chatCompletionsUri for model $model refused to generate response",
+        providerMessage = Some(refusal.asText()))
     }
 
-    if (choice.path("finish_reason").asText() == OpenAiClient.FINISH_REASON_LENGTH) {
-      throw new AiFunctionException(
-        s"Response from AI provider at $chatCompletionsUri for model $model was truncated")
+    choice.path("finish_reason").asText() match {
+      case OpenAiClient.FINISH_REASON_LENGTH =>
+        throw new AiFunctionException(
+          s"Response from AI provider at $chatCompletionsUri for model $model was truncated")
+      case OpenAiClient.FINISH_REASON_CONTENT_FILTER =>
+        throw new AiFunctionException(
+          s"Response from AI provider at $chatCompletionsUri for model $model was filtered")
+      case _ =>
     }
 
     val content = message.path("content")
-    if (content.isMissingNode || content.isNull) {
+    if (content.isTextual) {
+      return content.asText()
+    }
+    // Some compatible servers return an array of parts, which may include thinking parts.
+    val texts = content.elements().asScala
+      .filter(_.path("type").asText() == OpenAiClient.CONTENT_TYPE_TEXT)
+      .map(_.path("text"))
+      .filter(_.isTextual)
+      .map(_.asText())
+      .toSeq
+    if (texts.isEmpty) {
       throw new AiFunctionException(
         s"No response from AI provider at $chatCompletionsUri for model $model")
     }
-
-    content.asText()
+    texts.mkString
   }
 
   override protected def generateEmbedding(model: String, text: String): Array[Float] = {
@@ -448,7 +509,13 @@ class OpenAiClient(config: AiConfig) extends AbstractAiClient(config) {
       throw new AiFunctionException(
         s"No embedding from AI provider at $embeddingsUri for model $model")
     }
-    embedding.elements().asScala.map(_.floatValue()).toArray
+    embedding.elements().asScala.map { element =>
+      if (!element.isNumber || !java.lang.Float.isFinite(element.floatValue())) {
+        throw new AiFunctionException(
+          s"Invalid embedding from AI provider at $embeddingsUri for model $model")
+      }
+      element.floatValue()
+    }.toArray
   }
 
   private def post(uri: URI, body: ObjectNode, model: String): JsonNode = {
@@ -466,7 +533,9 @@ class OpenAiClient(config: AiConfig) extends AbstractAiClient(config) {
 }
 
 object OpenAiClient {
+  private val CONTENT_TYPE_TEXT = "text"
   private val FINISH_REASON_LENGTH = "length"
+  private val FINISH_REASON_CONTENT_FILTER = "content_filter"
 }
 
 class AnthropicClient(config: AiConfig) extends AbstractAiClient(config) {

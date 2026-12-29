@@ -19,13 +19,18 @@ package org.apache.kyuubi.spark.connector.ai
 
 /**
  * @param affectsAllRows whether other rows would fail for the same reason, e.g. a rejected API key
+ * @param providerMessage text from the provider, which may quote the input
  */
 class AiFunctionException(
     message: String,
     cause: Throwable = null,
-    val affectsAllRows: Boolean = false)
-  extends RuntimeException(message, cause) {
+    val affectsAllRows: Boolean = false,
+    providerMessage: Option[String] = None)
+  extends RuntimeException(message + providerMessage.map(": " + _).getOrElse(""), cause) {
 
   /** Whether the failure can be reported in the result of the row instead of failing the query. */
   def isRowFailure: Boolean = !affectsAllRows && !cause.isInstanceOf[InterruptedException]
+
+  def withoutProviderMessage: AiFunctionException =
+    if (providerMessage.isEmpty) this else new AiFunctionException(message, cause, affectsAllRows)
 }

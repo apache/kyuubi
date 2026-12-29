@@ -19,6 +19,7 @@ package org.apache.spark.sql
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, ObjectInputStream, ObjectOutputStream}
 import java.net.InetSocketAddress
+import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.{Collections, Locale}
@@ -28,6 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.jdk.CollectionConverters._
 import scala.util.Try
 
+import com.fasterxml.jackson.core.StreamReadConstraints
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import com.sun.net.httpserver.{HttpExchange, HttpServer}
 import org.apache.logging.log4j.Level
@@ -61,7 +63,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
   private case class MockResponse(
       status: Int,
       body: String,
-      headers: Map[String, String] = Map.empty)
+      headers: Map[String, String] = Map.empty,
+      beforeBody: () => Unit = () => ())
 
   private class MockLlmServer(handler: RecordedRequest => MockResponse) {
     private val server: HttpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
@@ -90,6 +93,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         exchange.sendResponseHeaders(resp.status, respBytes.length)
         val os = exchange.getResponseBody
         try {
+          os.flush()
+          resp.beforeBody()
           os.write(respBytes)
         } finally {
           os.close()
@@ -208,7 +213,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       assert(req.path === "/v1/chat/completions")
       assert(req.headers("authorization") === "Bearer test-openai-key")
       assert(req.json.get("model").asText() === "gpt-4o-mini")
-      assert(req.json.get("seed").asInt() === 0)
+      assert(!req.json.has("seed"))
       assert(req.json.get("messages").get(0).get("role").asText() === "user")
 
       val prompt = req.json.get("messages").get(0).get("content").asText()
@@ -258,20 +263,20 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
               "=====\n" +
               "I are happy.\n")
           "I am happy."
-        } else if (prompt.startsWith("Find all values")) {
+        } else if (prompt.startsWith("Mask the values")) {
           assert(
             prompt ===
-              "Find all values of the JSON encoded types of sensitive data in the text below.\n" +
-              "Types: [\"PHONE_NUMBER\",\"STREET_ADDRESS\"]\n" +
-              "Output a JSON array of objects with the key \"classifier\" set to the type, " +
-              "and the key \"text\" set to the value copied exactly from the text.\n" +
-              "Output an empty JSON array if there are no such values.\n" +
-              "Output only the JSON.\n" +
-              "Do not output a code block for the JSON.\n" +
+              "Mask the values for each of the JSON encoded labels in the text below.\n" +
+              "Labels: [\"PHONE_NUMBER\",\"STREET_ADDRESS\"]\n" +
+              "Replace each value with its label in square brackets, such as [NAME].\n" +
+              "Only if a label has multiple different values, " +
+              "number them in order of appearance, " +
+              "such as [NAME_1] and [NAME_2], and use the same number for the same value.\n" +
+              "Do not change the rest of the text.\n" +
+              "Output only the masked text.\n" +
               "=====\n" +
               "Contact 555-1234 at 123 Main St.\n")
-          """[{"classifier":"PHONE_NUMBER","text":"555-1234"},
-            |{"classifier":"STREET_ADDRESS","text":"123 Main St"}]""".stripMargin
+          "Contact [PHONE_NUMBER] at [STREET_ADDRESS]."
         } else if (prompt.startsWith("Summarize the text below.")) {
           assert(
             prompt ===
@@ -349,9 +354,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         else if (prompt.contains("Labels: [\"urgent\"")) """[{"value":"urgent"}]"""
         else if (prompt.contains("Schema: [\"date\"]")) "{}"
         else if (prompt.contains("Fix the grammar")) "She does not know."
-        else if (prompt.startsWith("Find all values")) {
-          """[{"classifier":"EMAIL_ADDRESS","text":"a@b.com"}]"""
-        } else if (prompt.startsWith("Summarize")) "Summary"
+        else if (prompt.startsWith("Mask the values")) "Email [EMAIL_ADDRESS]"
+        else if (prompt.startsWith("Summarize")) "Summary"
         else if (prompt.contains("Language: \"es\"")) "Me gusta el cafe"
         else "Paris"
       MockResponse(200, anthropicResponse(reply))
@@ -395,7 +399,6 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           if (model == "sentiment-model") "mixed" else model
         } else if (prompt.startsWith("Classify")) s"""[{"value":"$model"}]"""
         else if (prompt.startsWith("Extract")) s"""{"model":"$model"}"""
-        else if (prompt.startsWith("Find")) s"""[{"classifier":"NAME","text":"$model"}]"""
         else model
       MockResponse(200, openAiResponse(reply))
     } { server =>
@@ -423,8 +426,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         checkAnswer(sql("SELECT llm.ai.ai_fix_grammar('x')"), Row("grammar-model"))
         checkAnswer(sql("SELECT llm.ai.ai_gen('x')"), Row("gen-model"))
         checkVariant(
-          "llm.ai.ai_mask('mask-model', array('NAME'))",
-          variantResult("2.0", "\"[NAME]\""))
+          "llm.ai.ai_mask('x', array('NAME'))",
+          variantResult("2.0", "\"mask-model\""))
         checkAnswer(sql("SELECT llm.ai.ai_summarize('x')"), Row("summarize-model"))
         checkAnswer(sql("SELECT llm.ai.ai_translate('x', 'fr')"), Row("translate-model"))
       }
@@ -462,6 +465,39 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         checkAnswer(sql("SELECT llm.ai.ai_translate('hi', NULL)"), Row(null))
         assert(server.requestCount === 0)
       }
+    }
+  }
+
+  test("literal NULL options use the defaults") {
+    withMockCatalog(prompt => if (prompt.startsWith("Extract")) "{}" else "[]") { _ =>
+      checkVariant(
+        """llm.ai.ai_classify('x', '["a","b"]', NULL)""",
+        variantResult("2.1", "[]"))
+      checkVariant(
+        """llm.ai.ai_extract('x', '["a"]', NULL)""",
+        variantResult("2.1", """{"a":{"value":null}}"""))
+      checkVariant(
+        "llm.ai.ai_mask('x', array('NAME'), NULL)",
+        variantResult("2.0", "\"[]\""))
+    }
+  }
+
+  test("invalid options fail even when content, labels or schema are NULL") {
+    withMockCatalog(_ => "[]") { server =>
+      Seq(
+        """ai_classify(NULL, '["a","b"]', map('version','1.0'))""",
+        "ai_classify(CAST(NULL AS VARIANT), NULL, map('version','1.0'))",
+        "ai_extract(NULL, NULL, map('version','1.0'))",
+        "ai_extract(CAST(NULL AS VARIANT), NULL, map('version','1.0'))",
+        "ai_mask(NULL, map('version','1.0'))").foreach { call =>
+        val e = intercept[Exception](sql(s"SELECT llm.ai.$call").collect())
+        assert(findCause[IllegalArgumentException](e).getMessage.contains("Version 1.0"))
+      }
+      val unknown = intercept[Exception] {
+        sql("SELECT llm.ai.ai_extract('x', NULL, map('unknown','true'))").collect()
+      }
+      assert(findCause[IllegalArgumentException](unknown).getMessage.contains("Option 'unknown'"))
+      assert(server.requestCount === 0)
     }
   }
 
@@ -697,6 +733,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         apiKeySpec = secretValue)
       assert(!directConfig.toString.contains(secretValue))
       assert(directConfig.toString.contains("<redacted>"))
+      assert(directConfig.copy(baseUrl = "https://user:pass@example.com/v1").toString
+        .contains("baseUrl=https://<redacted>@example.com/v1,"))
 
       val missingEnvConfig = directConfig.copy(apiKeySpec = "env:KYUUBI_NON_EXISTENT_AI_KEY_VAR")
       intercept[AiFunctionException] {
@@ -709,6 +747,26 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       }
     } finally {
       Files.deleteIfExists(tempKeyFile)
+    }
+  }
+
+  test("malformed API keys are absent from the exception chain") {
+    withMockServer(_ => MockResponse(200, "{}")) { server =>
+      val secret = "test-secret"
+      for {
+        provider <- Seq(AiProvider.OpenAi, AiProvider.Anthropic)
+        cacheSize <- Seq(0L, 1L)
+      } {
+        val config = testConfig(provider, server).copy(
+          apiKeySpec = s"$secret\nsecond-line",
+          cacheMaxSize = cacheSize)
+        val e = intercept[AiFunctionException](AiClientRegistry.get(config).generate("hi"))
+        assert(e.affectsAllRows)
+        Iterator.iterate(e: Throwable)(_.getCause).takeWhile(_ != null).foreach { cause =>
+          assert(!cause.toString.contains(secret))
+        }
+      }
+      assert(server.requestCount === 0)
     }
   }
 
@@ -757,6 +815,23 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         assert(rows(0) !== rows(1))
         assert(server.requestCount === 2)
       }
+    }
+  }
+
+  test("structured functions discard invalid completions and cache successful retries") {
+    Seq(
+      ("""llm.ai.ai_classify('x', '["a","b"]')""", "2.1", "[]", "[]"),
+      ("""llm.ai.ai_extract('x', '["a"]')""", "2.1", "{}", """{"a":{"value":null}}""")).foreach {
+      case (expression, version, reply, expected) =>
+        val calls = new AtomicInteger()
+        withMockCatalog(_ => if (calls.incrementAndGet() == 1) "bad" else reply) { server =>
+          checkVariant(
+            expression,
+            variantError(version, "Failed to parse AI response: not a valid JSON"))
+          checkVariant(expression, variantResult(version, expected))
+          checkVariant(expression, variantResult(version, expected))
+          assert(server.requestCount === 2)
+        }
     }
   }
 
@@ -932,6 +1007,17 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
   }
 
+  test("ai_analyze_sentiment ignores the format and does not cache an unknown sentiment") {
+    val replies = Seq("not sure", "**Positive**.\n").iterator
+    withMockServer(_ => MockResponse(200, openAiResponse(replies.next()))) { server =>
+      val client = AiClientRegistry.get(testConfig(AiProvider.OpenAi, server))
+      Seq(None, Some("positive"), Some("positive")).foreach { expected =>
+        assert(client.analyzeSentiment("x") === expected)
+      }
+      assert(server.requestCount === 2)
+    }
+  }
+
   test("ai_analyze_sentiment returns NULL for an unknown sentiment") {
     withMockCatalog(prompt => if (prompt.endsWith("good\n")) " Positive\n" else "unclear") { _ =>
       checkAnswer(sql("SELECT llm.ai.ai_analyze_sentiment('good')"), Row("positive"))
@@ -945,6 +1031,18 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       checkAnswer(sql("SELECT llm.ai.ai_summarize('x', 0)"), Row("Output only the summary."))
       val e = intercept[Exception](sql("SELECT llm.ai.ai_summarize('x', -1)").collect())
       assert(findCause[IllegalArgumentException](e).getMessage.contains("max_words must be >= 0"))
+    }
+  }
+
+  test("confidence score bounds are checked before rounding to double") {
+    Seq("1.00000000000000001", "-1e-1000").foreach { score =>
+      withMockCatalog(_ => s"""[{"value":"a","confidence_score":$score}]""") { _ =>
+        checkVariant(
+          """llm.ai.ai_classify('x', '["a","b"]', map('enableConfidenceScores','true'))""",
+          variantError(
+            "2.1",
+            "Failed to parse AI response: confidence_score must be a number between 0 and 1"))
+      }
     }
   }
 
@@ -999,6 +1097,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         """'["a", ""]'""" -> "between 1 and 100",
         """'["a", 1]'""" -> "must be a JSON array",
         """'a, b'""" -> "must be a valid JSON",
+        """'["a", "b"]', map('instructions', NULL)""" -> "Option 'instructions' of ai_classify",
         """'["a", "b"]', map('version', '1.0')""" -> "Version 1.0 is not supported",
         """'["a", "b"]', map('mode', 'precision')""" -> "Option 'mode' is not supported",
         """'["a", "b"]', map('multilabel', 'yes')""" -> "must be 'true' or 'false'").foreach {
@@ -1032,6 +1131,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         assert(prompt.contains("""{"a": {"value": <string>, "confidence_score": <number>}, """))
         assert(prompt.contains("\"confidence_score\" is a number between 0 and 1"))
         """{"a":{"value":"x","confidence_score":0.5},"b":null}"""
+      } else if (prompt.endsWith("bare\n")) {
+        """{"a":"x"}"""
       } else {
         """{"n":"ten"}"""
       }
@@ -1051,6 +1152,11 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           """{"a":{"value":"x","confidence_score":0.5},
             |"b":{"value":null,"confidence_score":null}}""".stripMargin))
       checkVariant(
+        """llm.ai.ai_extract('bare', '["a"]', map('enableConfidenceScores', 'true'))""",
+        variantError(
+          "2.1",
+          "Failed to parse AI response: field 'a' is not an object with the key 'value'"))
+      checkVariant(
         """llm.ai.ai_extract('x', '{"n": {"type": "integer"}}')""",
         variantError("2.1", "Failed to parse AI response: field 'n' is not of type integer"))
 
@@ -1060,7 +1166,6 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         """'{"a": "string"}'""" -> "Invalid definition of field 'a'",
         """'{"a": {"type": "date"}}'""" -> "Invalid definition of field 'a'",
         """'{"a": {"type": "enum"}}'""" -> "string labels",
-        """'["a"]', map('mode', 'fast')""" -> "Option 'mode' must be 'precision'",
         """'["a"]', map('multilabel', 'true')""" ->
           "Option 'multilabel' is not supported").foreach { case (arguments, message) =>
         val e = intercept[Exception] {
@@ -1071,6 +1176,28 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
   }
 
+  test("ai_extract checks array nesting and rejects ambiguous schemas") {
+    def schema(arrays: Int): String = {
+      val nested = (1 to arrays).foldLeft("""{"type":"string"}""") { (items, _) =>
+        s"""{"type":"array","items":$items}"""
+      }
+      s"""{"n":$nested}"""
+    }
+    withMockCatalog(_ => "{}") { server =>
+      checkVariant(
+        s"llm.ai.ai_extract('x', '${schema(11)}')",
+        variantResult("2.1", """{"n":[]}"""))
+      Seq(
+        schema(12) -> "12 levels of nesting",
+        """{"n":{"type":"integer"},"n":{"type":"string"}}""" -> "valid JSON",
+        """["n"] ["other"]""" -> "valid JSON").foreach { case (invalid, reason) =>
+        val e = intercept[Exception](sql(s"SELECT llm.ai.ai_extract('x', '$invalid')").collect())
+        assert(findCause[IllegalArgumentException](e).getMessage.contains(reason))
+      }
+      assert(server.requestCount === 1)
+    }
+  }
+
   test("ai_extract with huge numbers") {
     withMockCatalog(prompt => s"""{"n":${prompt.linesIterator.toSeq.last}}""") { _ =>
       def check(typeName: String, value: String, expected: String): Unit =
@@ -1078,32 +1205,19 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           s"""llm.ai.ai_extract('$value', '{"n": {"type": "$typeName"}}')""",
           expected)
 
-      val max = "9" * 38
       Seq(
-        max -> max,
-        s"-$max" -> s"-$max",
-        s"$max.00" -> max,
-        "1.5e3" -> "1500",
-        "0e2147483647" -> "0").foreach {
-        case (value, expected) =>
-          check("integer", value, variantResult("2.1", s"""{"n":{"value":$expected}}"""))
+        Long.MaxValue.toString -> Long.MaxValue,
+        s"${Long.MinValue}.00" -> Long.MinValue,
+        "1.5e3" -> 1500L,
+        "0e100" -> 0L,
+        "0e2147483647" -> 0L).foreach { case (value, expected) =>
+        check("integer", value, variantResult("2.1", s"""{"n":{"value":$expected}}"""))
       }
-      Seq(
-        "1" + "0" * 38,
-        "1e38",
-        "-1e38",
-        "1e1000",
-        "1e10000000",
-        "1e2147483647",
-        "100e2147483647").foreach {
-        value =>
-          val reason = "field 'n' has more than 38 digits"
+      Seq("9223372036854775808", "1.5", "1e19", "1e10000000", "100e2147483647", "1e-2147483647")
+        .foreach { value =>
+          val reason = "field 'n' is not a 64-bit integer"
           check("integer", value, variantError("2.1", s"Failed to parse AI response: $reason"))
-      }
-      Seq("1.5", "1e-2147483647").foreach { value =>
-        val reason = "field 'n' is not of type integer"
-        check("integer", value, variantError("2.1", s"Failed to parse AI response: $reason"))
-      }
+        }
       Seq("1e1000", "-1e1000", "100e2147483647").foreach { value =>
         val reason = "field 'n' is not of type number"
         check("number", value, variantError("2.1", s"Failed to parse AI response: $reason"))
@@ -1115,70 +1229,6 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           "1e99999999999",
           variantError("2.1", s"Failed to parse AI response: $reason"))
       }
-    }
-  }
-
-  test("ai_extract citations") {
-    // The first character takes two UTF-16 code units, but is one character in SQL.
-    val content = new String(Character.toChars(0x1F600)) + " Invoice 123 from Acme, 123 USD"
-    withMockCatalog { prompt =>
-      assert(prompt.contains(""", "citations": [<string>, ...]}"""))
-      assert(prompt.contains("\"citations\" are the passages that the value is based on"))
-      if (prompt.endsWith("bare\n")) {
-        """{"id":"123"}"""
-      } else {
-        """{"id":{"value":"123","confidence_score":1,"citations":["Invoice 123","Invoice 123"]},
-          |"vendor":{"value":"Acme","confidence_score":0.5,"citations":["not in text","from Acme"]},
-          |"total":{"value":123,"confidence_score":0.5,"citations":["Invoice 123","123 USD"]},
-          |"missing":null}""".stripMargin
-      }
-    } { _ =>
-      val schema =
-        """{"id": {"type": "string"}, "vendor": {"type": "string"},
-          |"total": {"type": "integer"}, "missing": {"type": "string"}}""".stripMargin
-      checkVariant(
-        s"llm.ai.ai_extract('$content', '$schema', " +
-          "map('enableCitations', 'true', 'enableConfidenceScores', 'true'))",
-        """{"response":{
-          |"id":{"value":"123","confidence_score":1,"citation_ids":[0]},
-          |"vendor":{"value":"Acme","confidence_score":0.5,"citation_ids":[1]},
-          |"total":{"value":123,"confidence_score":0.5,"citation_ids":[0,2]},
-          |"missing":{"value":null,"confidence_score":null,"citation_ids":[]}},
-          |"metadata":{"version":"2.1","chunk_type":"span","citations":[
-          |{"id":0,"start":2,"stop":13},{"id":1,"start":14,"stop":23},
-          |{"id":2,"start":25,"stop":32}]},"error_message":null}""".stripMargin)
-      checkAnswer(
-        sql(s"""SELECT substring(c, r:metadata.citations[1].start::int + 1,
-               |  r:metadata.citations[1].stop::int - r:metadata.citations[1].start::int)
-               |FROM (SELECT c, llm.ai.ai_extract(c, '$schema',
-               |  map('enableCitations', 'true', 'enableConfidenceScores', 'true')) AS r
-               |  FROM VALUES ('$content') AS t(c))""".stripMargin),
-        Row("from Acme"))
-
-      checkVariant(
-        """llm.ai.ai_extract('bare', '["id"]', map('enableCitations', 'true'))""",
-        variantError(
-          "2.1",
-          "Failed to parse AI response: field 'id' is not an object with the key 'value'"))
-      val e = intercept[Exception] {
-        sql("""SELECT llm.ai.ai_extract(parse_json('{"a": 1}'), '["a"]',
-              |  map('enableCitations', 'true'))""".stripMargin).collect()
-      }
-      assert(findCause[IllegalArgumentException](e).getMessage.contains(
-        "Option 'enableCitations' requires a STRING content"))
-    }
-  }
-
-  test("ai_extract precision mode reviews the first result") {
-    withMockCatalog { prompt =>
-      if (prompt.contains("Draft: \"{\\\"a\\\":\\\"draft\\\"}\"\n")) """{"a":"final"}"""
-      else """{"a":"draft"}"""
-    } { server =>
-      checkVariant(
-        """llm.ai.ai_extract('x', '["a"]', map('mode', 'precision'))""",
-        """{"response":{"a":{"value":"final"}},
-          |"metadata":{"version":"2.1","mode":"precision"},"error_message":null}""".stripMargin)
-      assert(server.requestCount === 2)
     }
   }
 
@@ -1262,54 +1312,68 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
 
   private case class CodegenConfig(wholeStage: String, mode: Any)
 
-  test("ai_mask placeholders, arguments, and invalid responses") {
-    def entities(values: (String, String)*): String =
-      values.map { case (classifier, text) => s"""{"classifier":"$classifier","text":"$text"}""" }
-        .mkString("[", ",", "]")
+  test("ai_similarity rejects malformed embeddings before caching") {
+    Seq("[1,null]", """[1,"bad"]""", "[1,1e50]").foreach { invalid =>
+      val calls = new AtomicInteger()
+      withMockServer { _ =>
+        val embedding = if (calls.incrementAndGet() == 1) invalid else "[1,0]"
+        MockResponse(200, s"""{"data":[{"embedding":$embedding}]}""")
+      } { server =>
+        val config = testConfig(AiProvider.OpenAi, server).copy(similarityModel = Some("emb"))
+        val client = AiClientRegistry.get(config)
+        val e = intercept[AiFunctionException](client.similarity("a", "b"))
+        assert(e.getMessage.contains("Invalid embedding"))
+        assert(client.similarity("a", "b") === 1.0f)
+        assert(server.requestCount === 3)
+      }
+    }
+  }
 
-    // content, detected values, masked content
-    val cases = Seq(
-      ("Nothing here", entities(), "Nothing here"),
-      (
-        "Ana met Ben, Ana left. ana@x.com",
-        entities("NAME" -> "Ben", "NAME" -> "Ana", "EMAIL_ADDRESS" -> "ana@x.com"),
-        "[NAME_1] met [NAME_2], [NAME_1] left. [EMAIL_ADDRESS]"),
-      ("Age 5, call 555-1234", entities("AGE" -> "5"), "Age [AGE], call 555-1234"),
-      ("id5x", entities("AGE" -> "5"), "id[AGE]x"),
-      (
-        "Mail john@x.com now",
-        entities("NAME" -> "john", "EMAIL_ADDRESS" -> "john@x.com"),
-        "Mail [EMAIL_ADDRESS] now"),
-      ("Call $1 a.b", entities("NAME" -> "a.b"), "Call $1 [NAME]"))
-    val replies = cases.map { case (content, reply, _) => content -> reply }.toMap ++ Map(
-      "missing" -> entities("NAME" -> "Bob"),
-      "other type" -> entities("CITY" -> "type"),
-      "She is 25" -> """[{"classifier":"AGE","text":25}]""",
-      "status is null" -> """[{"classifier":"NAME","text":null}]""",
-      "status is true" -> """[{"classifier":"NAME","text":true}]""",
-      "no text" -> """[{"classifier":"NAME"}]""")
-    withMockCatalog(prompt => replies(prompt.split("=====\n")(1).stripSuffix("\n"))) { server =>
-      cases.foreach { case (content, _, masked) =>
-        checkVariant(s"llm.ai.ai_mask('$content')", variantResult("2.0", s""""$masked""""))
+  test("ai_mask reports oversized VARIANT results as row errors") {
+    val catalogConfig = AiConfig(AiProvider.OpenAi, "model", "http://localhost", "k")
+    val mask = new AiMaskContentBound(catalogConfig) {
+      override protected def client(): AiClient = new OpenAiClient(catalogConfig) {
+        override def mask(content: String, classifiers: Seq[String]): String =
+          "x" * (StreamReadConstraints.defaults().getMaxStringLength + 1)
+      }
+    }
+    val value = mask.produceResult(InternalRow(UTF8String.fromString("test")))
+    assert(mapper.readTree(value.toString) === mapper.readTree(
+      variantError("2.0", "Failed to encode AI result as VARIANT")))
+  }
+
+  test("ai_mask errors do not contain the text from the provider") {
+    val content = "SSN 123-45-6789"
+    Seq(
+      MockResponse(422, s"""{"detail":[{"input":"$content"}]}""") -> "failed with HTTP status 422",
+      MockResponse(400, s"""{"error":{"message":"$content"}}""") -> "failed with HTTP status 400",
+      MockResponse(200, s"""{"choices":[{"message":{"refusal":"$content"}}]}""") ->
+        "refused to generate response").foreach { case (response, message) =>
+      withMockServer(_ => response) { server =>
+        val mask = new AiMaskContentBound(testConfig(AiProvider.OpenAi, server))
+        val value = mask.produceResult(InternalRow(UTF8String.fromString(content)))
+        val error = mapper.readTree(value.toString).get("error_message").asText()
+        assert(error.endsWith(message))
+      }
+    }
+    withMockServer(_ => MockResponse(403, content)) { server =>
+      val client = AiClientRegistry.get(testConfig(AiProvider.OpenAi, server))
+      val e = intercept[AiFunctionException](client.mask(content, Seq("US_SSN")))
+      assert(e.affectsAllRows)
+      assert(e.getMessage.endsWith("failed with HTTP status 403"))
+    }
+  }
+
+  test("ai_mask arguments") {
+    withMockCatalog(_ => "Hi [NAME]") { server =>
+      Seq(
+        "'Hi Ana'",
+        "'Hi Ana', NULL",
+        "'Hi Ana', map('version', '2.0')",
+        "'Hi Ana', array('name'), map('version', '2.0')").foreach { arguments =>
+        checkVariant(s"llm.ai.ai_mask($arguments)", variantResult("2.0", "\"Hi [NAME]\""))
       }
       assert(server.recordedRequests.head.body.contains("CARD_SECURITY_CODE"))
-
-      checkVariant(
-        "llm.ai.ai_mask('missing')",
-        variantError("2.0", "Could not locate a detected NAME in the text"))
-      Seq("other type", "status is null", "status is true", "no text").foreach { content =>
-        checkVariant(
-          s"llm.ai.ai_mask('$content')",
-          variantError("2.0", "Failed to parse AI response: invalid classifier or text"))
-      }
-      checkVariant("llm.ai.ai_mask('She is 25')", variantResult("2.0", "\"She is [AGE]\""))
-
-      Seq(
-        "'Nothing here', NULL",
-        "'Nothing here', map('version', '2.0')",
-        "'Nothing here', array('city'), map('version', '2.0')").foreach { arguments =>
-        checkVariant(s"llm.ai.ai_mask($arguments)", variantResult("2.0", "\"Nothing here\""))
-      }
 
       Seq(
         "'x', array()" -> "at least 1 classifier",
@@ -1356,6 +1420,41 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
   }
 
+  test("OpenAI response with an array of content parts") {
+    val parts = """[{"type":"thinking","thinking":[]},{"type":"text","text":"Ho"},
+                  |{"type":"text","text":"la"}]""".stripMargin
+    Seq(parts -> Some("Hola"), "[]" -> None, "{}" -> None, "1" -> None).foreach {
+      case (content, expected) =>
+        withMockServer { _ =>
+          MockResponse(200, s"""{"choices":[{"message":{"content":$content}}]}""")
+        } { server =>
+          val client = AiClientRegistry.get(testConfig(AiProvider.OpenAi, server))
+          expected match {
+            case Some(text) => assert(client.generate("hi") === text)
+            case None =>
+              val e = intercept[AiFunctionException](client.generate("hi"))
+              assert(e.getMessage.contains("No response from AI provider"))
+          }
+        }
+    }
+  }
+
+  test("OpenAI accepts an empty refusal and rejects filtered content before caching") {
+    val calls = new AtomicInteger()
+    withMockServer { _ =>
+      val reason = if (calls.incrementAndGet() == 1) "content_filter" else "stop"
+      MockResponse(
+        200,
+        s"""{"choices":[{"finish_reason":"$reason","message":{"content":"ok","refusal":""}}]}""")
+    } { server =>
+      val client = AiClientRegistry.get(testConfig(AiProvider.OpenAi, server))
+      val e = intercept[AiFunctionException](client.generate("hi"))
+      assert(e.getMessage.contains("filtered"))
+      assert(client.generate("hi") === "ok")
+      assert(server.requestCount === 2)
+    }
+  }
+
   test("truncated responses fail and are not cached") {
     Seq(
       AiProvider.OpenAi ->
@@ -1375,6 +1474,84 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           assert(server.requestCount === 2)
         }
     }
+  }
+
+  test("request timeout covers the response body") {
+    val headersSent = new CountDownLatch(1)
+    val releaseBody = new CountDownLatch(1)
+    withMockServer { _ =>
+      MockResponse(
+        200,
+        openAiResponse("late"),
+        beforeBody = () => {
+          headersSent.countDown()
+          releaseBody.await(10, TimeUnit.SECONDS)
+        })
+    } { server =>
+      val config = testConfig(AiProvider.OpenAi, server).copy(
+        requestTimeoutMs = 1000L,
+        maxRetries = 0)
+      val client = AiClientRegistry.get(config)
+      try {
+        val e = intercept[AiFunctionException](client.generate("hi"))
+        assert(headersSent.getCount === 0L)
+        assert(e.getCause.isInstanceOf[HttpTimeoutException])
+      } finally {
+        releaseBody.countDown()
+      }
+    }
+  }
+
+  test("large Retry-After and initial backoff values do not skip the retry delay") {
+    Seq(Map("Retry-After" -> Long.MaxValue.toString), Map.empty[String, String]).foreach {
+      headers =>
+        val attempts = new AtomicInteger()
+        val secondRequest = new CountDownLatch(1)
+        withMockServer { _ =>
+          attempts.incrementAndGet() match {
+            case 1 => MockResponse(429, "{}", Map("Retry-After" -> "0"))
+            case 2 =>
+              secondRequest.countDown()
+              MockResponse(429, "{}", headers)
+            case _ => MockResponse(200, openAiResponse("unexpected retry"))
+          }
+        } { server =>
+          val config = testConfig(AiProvider.OpenAi, server).copy(
+            maxRetries = 2,
+            retryInitialBackoffMs = Long.MaxValue)
+          val client = AiClientRegistry.get(config)
+          @volatile var result: Try[String] = null
+          val caller = new Thread(() => result = Try(client.generate("hi")))
+          caller.start()
+          try {
+            assert(secondRequest.await(10, TimeUnit.SECONDS))
+            caller.join(1000)
+          } finally {
+            caller.interrupt()
+            caller.join(10000)
+          }
+          assert(server.requestCount === 2)
+          assert(result.failed.get.getMessage.contains("Interrupted while retrying"))
+        }
+    }
+  }
+
+  test("HTTP statuses that affect all rows") {
+    Seq(302, 308, 401, 402, 403, 404, 405, 407).map(_ -> true)
+      .++(Seq(400, 413, 422, 429, 500).map(_ -> false))
+      .foreach { case (status, affectsAllRows) =>
+        // The JDK client requires the challenge header for 401 and 407.
+        val headers = Map(
+          "WWW-Authenticate" -> "Bearer",
+          "Proxy-Authenticate" -> "Basic")
+        withMockServer(_ => MockResponse(status, "{}", headers)) { server =>
+          val client = AiClientRegistry.get(
+            testConfig(AiProvider.OpenAi, server).copy(maxRetries = 0))
+          val e = intercept[AiFunctionException](client.generate("hi"))
+          assert(e.getMessage.contains(s"HTTP status $status"))
+          assert(e.affectsAllRows === affectsAllRows)
+        }
+      }
   }
 
   test("retryable HTTP statuses") {
@@ -1557,6 +1734,18 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     def parse(props: Map[String, String]): AiConfig =
       AiConfig.fromOptions(new CaseInsensitiveStringMap(props.asJava))
 
+    Seq("openai", "anthropic").foreach { provider =>
+      val base = Map("provider" -> provider, "model" -> "m", s"$provider.apiKey" -> "k")
+      Seq("env:", "file:  ").foreach { key =>
+        intercept[IllegalArgumentException](parse(base + (s"$provider.apiKey" -> key)))
+      }
+      Seq("?version=1", "#fragment").foreach { suffix =>
+        intercept[IllegalArgumentException] {
+          parse(base + (s"$provider.baseUrl" -> s"https://example.com/v1$suffix"))
+        }
+      }
+    }
+
     Seq(
       "openai" -> "https://api.openai.com/v1",
       "anthropic" -> "https://api.anthropic.com").foreach {
@@ -1698,18 +1887,14 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         assert(extracted.getString(0).contains("John"), s"Unexpected result: $extracted")
         assert(extracted.getInt(1) === 25, s"Unexpected result: $extracted")
 
-        Seq(
-          "map('mode', 'precision')",
-          "map('enableCitations', 'true', 'enableConfidenceScores', 'true')").foreach { opts =>
-          val row = sql(
-            s"""SELECT r:response.person.name.value::string,
-               |  r:response.invoice_numbers[0].value::string, r:error_message::string FROM (
-               |  SELECT live_llm.ai.ai_extract('Invoice 123 was issued to John Doe',
-               |    '{"person": {"type": "object", "properties": {"name": {"type": "string"}}},
-               |      "invoice_numbers": {"type": "array", "items": {"type": "string"}}}',
-               |    $opts) AS r)""".stripMargin).collect().head
-          assert(row === Row("John Doe", "123", null), s"Unexpected result with $opts")
-        }
+        val row = sql(
+          """SELECT r:response.person.name.value::string,
+            |  r:response.invoice_numbers[0].value::string, r:error_message::string FROM (
+            |  SELECT live_llm.ai.ai_extract('Invoice 123 was issued to John Doe',
+            |    '{"person": {"type": "object", "properties": {"name": {"type": "string"}}},
+            |      "invoice_numbers": {"type": "array", "items": {"type": "string"}}}',
+            |    map('enableConfidenceScores', 'true')) AS r)""".stripMargin).collect().head
+        assert(row === Row("John Doe", "123", null))
 
         val grammarInput = "I are happy. What you doing?"
         val fixed = sql(s"SELECT live_llm.ai.ai_fix_grammar('$grammarInput')")
