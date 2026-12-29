@@ -116,17 +116,28 @@ package object serde {
       .getOrElse(QUERY)
   }
 
+  final private val COMMAND_RESULT_CLASS_NAME =
+    "org.apache.spark.sql.catalyst.plans.logical.CommandResult"
+
+  final private val CALL_CLASS_NAME = "org.apache.spark.sql.catalyst.plans.logical.Call"
+
   /**
-   * Spark 4.0 eagerly executes `CALL` procedures during analysis and rewrites the `Call`
-   * logical node into a `CommandResult` whose `commandLogicalPlan` field carries the
-   * original command. Restore that inner command so the spec-driven authorization and
-   * privilege extraction can see it. No-op on Spark 3.x where `CommandResult` is absent.
+   * Restore the `Call` carried by a `CommandResult`, so that the spec-driven authorization
+   * and privilege extraction can see it. Since Spark 4.0, `InvokeProcedures` runs `CALL`
+   * during analysis, so its analyzed plan is already a `CommandResult`.
+   *
+   * A `CommandResult` of any other command is returned as is. `QueryExecution` creates it,
+   * since Spark 3.2, after running the command in a separate `QueryExecution` whose
+   * optimizer has already authorized the command. The command it carries is the analyzed
+   * plan, where a data masking projection still refers to all columns of the table, so
+   * checking it again would deny columns that the command does not read, after the command
+   * has taken effect.
    */
   def unwrapCommandResult(plan: LogicalPlan): LogicalPlan = {
-    if (plan != null && plan.getClass.getName ==
-        "org.apache.spark.sql.catalyst.plans.logical.CommandResult") {
+    if (plan != null && plan.getClass.getName == COMMAND_RESULT_CLASS_NAME) {
       try {
-        getField[LogicalPlan](plan, "commandLogicalPlan")
+        val command = getField[LogicalPlan](plan, "commandLogicalPlan")
+        if (command.getClass.getName == CALL_CLASS_NAME) command else plan
       } catch {
         case _: Exception => plan
       }

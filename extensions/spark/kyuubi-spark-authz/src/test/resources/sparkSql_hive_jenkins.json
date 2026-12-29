@@ -667,6 +667,79 @@
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
+    "name" : "src_key_value1_masked_column_user",
+    "policyType" : 0,
+    "policyPriority" : 0,
+    "description" : "Select grant on key and the masked value1, but not on other columns",
+    "isAuditEnabled" : true,
+    "resources" : {
+      "column" : {
+        "values" : [ "key", "value1" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      },
+      "database" : {
+        "values" : [ "default" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      },
+      "table" : {
+        "values" : [ "src" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      }
+    },
+    "policyItems" : [ {
+      "accesses" : [ {
+        "type" : "select",
+        "isAllowed" : true
+      } ],
+      "users" : [ "user_masked_column" ],
+      "delegateAdmin" : false
+    } ],
+    "isDenyAllElse" : false
+  }, {
+    "id" : 15,
+    "guid" : "9bf31c7f-f062-336a-96d3-c8bd1f8f2ff3",
+    "isEnabled" : true,
+    "version" : 1,
+    "service" : "hive_jenkins",
+    "name" : "masked_insert_target",
+    "policyType" : 0,
+    "policyPriority" : 0,
+    "isAuditEnabled" : true,
+    "resources" : {
+      "column" : {
+        "values" : [ "*" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      },
+      "database" : {
+        "values" : [ "default" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      },
+      "table" : {
+        "values" : [ "masked_insert_target" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      }
+    },
+    "policyItems" : [ {
+      "accesses" : [ {
+        "type" : "update",
+        "isAllowed" : true
+      } ],
+      "users" : [ "user_masked_column" ],
+      "delegateAdmin" : false
+    } ],
+    "isDenyAllElse" : false
+  }, {
+    "id" : 16,
+    "guid" : "c74d97b0-1eae-357e-84aa-9d5bade97baf",
+    "isEnabled" : true,
+    "version" : 1,
+    "service" : "hive_jenkins",
     "name" : "src_key_less_than_20",
     "policyType" : 2,
     "policyPriority" : 0,
@@ -696,8 +769,8 @@
     } ],
     "isDenyAllElse" : false
   }, {
-    "id" : 15,
-    "guid" : "9bf31c7f-f062-336a-96d3-c8bd1f8f2ff3",
+    "id" : 17,
+    "guid" : "70efdf2e-c9b0-3607-9795-c442636b55fb",
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
@@ -730,8 +803,8 @@
     } ],
     "isDenyAllElse" : false
   }, {
-    "id" : 16,
-    "guid" : "c74d97b0-1eae-357e-84aa-9d5bade97baf",
+    "id" : 18,
+    "guid" : "6f4922f4-5568-361a-8cdf-4ad2299f6d23",
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
@@ -769,8 +842,8 @@
     } ],
     "isDenyAllElse" : false
   }, {
-    "id" : 17,
-    "guid" : "70efdf2e-c9b0-3607-9795-c442636b55fb",
+    "id" : 19,
+    "guid" : "1f0e3dad-9990-3345-b743-9f8ffabdffc4",
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
@@ -808,8 +881,8 @@
     } ],
     "isDenyAllElse" : false
   }, {
-    "id" : 18,
-    "guid" : "6f4922f4-5568-361a-8cdf-4ad2299f6d23",
+    "id" : 20,
+    "guid" : "98f13708-2101-34c4-b568-7be6106a3b84",
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
@@ -847,8 +920,8 @@
     } ],
     "isDenyAllElse" : false
   }, {
-    "id" : 19,
-    "guid" : "1f0e3dad-9990-3345-b743-9f8ffabdffc4",
+    "id" : 21,
+    "guid" : "3c59dc04-8e88-3024-bbe8-079a5c74d079",
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
@@ -886,8 +959,8 @@
     } ],
     "isDenyAllElse" : false
   }, {
-    "id" : 20,
-    "guid" : "98f13708-2101-34c4-b568-7be6106a3b84",
+    "id" : 22,
+    "guid" : "b6d767d2-f8ed-3d21-a44b-0e5886680cb9",
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
@@ -925,8 +998,8 @@
     } ],
     "isDenyAllElse" : false
   }, {
-    "id" : 21,
-    "guid" : "3c59dc04-8e88-3024-bbe8-079a5c74d079",
+    "id" : 23,
+    "guid" : "37693cfc-7480-39e4-9d87-b8c7d8b9aacd",
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
@@ -964,8 +1037,8 @@
     } ],
     "isDenyAllElse" : false
   }, {
-    "id" : 22,
-    "guid" : "b6d767d2-f8ed-3d21-a44b-0e5886680cb9",
+    "id" : 24,
+    "guid" : "1ff1de77-4005-38da-93f4-2943881c655f",
     "isEnabled" : true,
     "version" : 1,
     "service" : "hive_jenkins",
@@ -999,6 +1072,45 @@
       "delegateAdmin" : true,
       "dataMaskInfo" : {
         "dataMaskType" : "MASK"
+      }
+    } ],
+    "isDenyAllElse" : false
+  }, {
+    "id" : 25,
+    "guid" : "8e296a06-7a37-3633-b0de-d05f5a3bf3ec",
+    "isEnabled" : true,
+    "version" : 1,
+    "service" : "hive_jenkins",
+    "name" : "src_value1_null_masked_column_user",
+    "policyType" : 1,
+    "policyPriority" : 0,
+    "isAuditEnabled" : true,
+    "resources" : {
+      "column" : {
+        "values" : [ "value1" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      },
+      "database" : {
+        "values" : [ "default" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      },
+      "table" : {
+        "values" : [ "src" ],
+        "isExcludes" : false,
+        "isRecursive" : false
+      }
+    },
+    "dataMaskPolicyItems" : [ {
+      "accesses" : [ {
+        "type" : "select",
+        "isAllowed" : true
+      } ],
+      "users" : [ "user_masked_column" ],
+      "delegateAdmin" : false,
+      "dataMaskInfo" : {
+        "dataMaskType" : "MASK_NULL"
       }
     } ],
     "isDenyAllElse" : false
