@@ -34,6 +34,7 @@ import org.apache.spark.sql.connector.write.{BatchWrite, DataWriterFactory, Phys
 import org.apache.spark.sql.execution.datasources.{PartitioningUtils, WriteJobDescription, WriteTaskResult}
 import org.apache.spark.sql.execution.datasources.v2.FileBatchWrite
 import org.apache.spark.sql.hive.kyuubi.connector.HiveBridgeHelper.toSQLValue
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.StringType
 
 import org.apache.kyuubi.spark.connector.hive.{HiveConnectorUtils, HiveTableCatalog, KyuubiHiveConnectorException}
@@ -228,8 +229,14 @@ class HiveBatchWrite(
       throw KyuubiHiveConnectorException("Cannot safely overwrite the Hive default partition.")
     }
     if (existing.exists(name => !written.contains(parse(name)))) {
+      val hint = if (written.isEmpty) {
+        ""
+      } else {
+        " To replace only the partitions in the input, use overwritePartitions() " +
+          s"or run INSERT OVERWRITE with ${SQLConf.PARTITION_OVERWRITE_MODE.key}=dynamic."
+      }
       throw KyuubiHiveConnectorException(
-        "Hive cannot overwrite matching partitions missing from the input.")
+        s"Hive cannot overwrite matching partitions missing from the input.$hint")
     }
   }
 }

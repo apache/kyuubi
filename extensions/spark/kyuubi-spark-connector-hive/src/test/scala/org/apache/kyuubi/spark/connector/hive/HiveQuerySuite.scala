@@ -18,6 +18,7 @@
 package org.apache.kyuubi.spark.connector.hive
 
 import org.apache.spark.sql.{AnalysisException, Row, SparkSession}
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{DataTypes, StructField, StructType}
 
 class HiveQuerySuite extends KyuubiHiveTest {
@@ -155,6 +156,37 @@ class HiveQuerySuite extends KyuubiHiveTest {
         replacement.writeTo(table).overwritePartitions()
         replacement.limit(0).writeTo(table).overwritePartitions()
         checkAnswer(spark.table(table), Seq(Row("new", "2022", "01"), Row("keep", "2022", "02")))
+      }
+    }
+  }
+
+  test("[KYUUBI #7942] INSERT OVERWRITE keeps other months in dynamic mode") {
+    withSparkSession() { spark =>
+      val table = "hive.default.overwrite_month"
+      val mode = SQLConf.PARTITION_OVERWRITE_MODE.key
+      withTempPartitionedTable(spark, table) {
+        spark.sql(s"INSERT INTO $table VALUES ('old', '2022', '01'), ('keep', '2022', '02')")
+        val plain = s"INSERT OVERWRITE TABLE $table VALUES ('plain', '2022', '01')"
+        val mixed = s"INSERT OVERWRITE TABLE $table PARTITION (year='2022', month) " +
+          "SELECT 'mixed' AS id, '01' AS month"
+        def checkMonths(first: String): Unit =
+          checkAnswer(spark.table(table), Seq(Row(first, "2022", "01"), Row("keep", "2022", "02")))
+
+        withSQLConf(mode -> "static") {
+          for (statement <- Seq(plain, mixed)) {
+            val error = intercept[KyuubiHiveConnectorException] {
+              spark.sql(statement).collect()
+            }
+            assert(error.getMessage.contains(s"$mode=dynamic"))
+            checkMonths("old")
+          }
+        }
+        withSQLConf(mode -> "dynamic") {
+          spark.sql(plain).collect()
+          checkMonths("plain")
+          spark.sql(mixed).collect()
+          checkMonths("mixed")
+        }
       }
     }
   }
