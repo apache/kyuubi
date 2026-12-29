@@ -96,24 +96,24 @@ To use several providers or models side by side, register one catalog for each o
 All options below are prefixed with `spark.sql.catalog.<catalog>.`. Unknown options are ignored with a
 warning in the log.
 
-|           Option            |           Default           |                                              Meaning                                               | Since  |
-|-----------------------------|-----------------------------|----------------------------------------------------------------------------------------------------|--------|
-| `provider`                  | (required)                  | LLM provider, `openai` or `anthropic`.                                                             | 1.14.0 |
-| `model`                     | (required)                  | Model used by all functions, unless overridden for a function.                                     | 1.14.0 |
-| `<func_name>.model`         | value of `model`            | Model used by the given function, e.g. `ai_gen.model` for `ai_gen`. See below for `ai_similarity`. | 1.14.0 |
-| `ai_similarity.model`       | (none)                      | Embedding model, required by `ai_similarity`, e.g. `text-embedding-3-small`.                       | 1.14.0 |
-| `openai.baseUrl`            | `https://api.openai.com/v1` | Base URL of the OpenAI compatible server, usually ends with `/v1`.                                 | 1.14.0 |
-| `openai.apiKey`             | (none)                      | API key, required by the `openai` provider. See [API Keys](#ai-api-keys).                          | 1.14.0 |
-| `anthropic.baseUrl`         | `https://api.anthropic.com` | Base URL of the Anthropic API, without `/v1`.                                                      | 1.14.0 |
-| `anthropic.apiKey`          | (none)                      | API key, required by the `anthropic` provider. See [API Keys](#ai-api-keys).                       | 1.14.0 |
-| `anthropic.maxTokens`       | `4096`                      | Maximum number of output tokens per request, including thinking tokens.                            | 1.14.0 |
-| `anthropic.version`         | `2023-06-01`                | Value of the `anthropic-version` request header.                                                   | 1.14.0 |
-| `http.connectTimeout`       | `5s`                        | Timeout for connecting to the provider.                                                            | 1.14.0 |
-| `http.requestTimeout`       | `5m`                        | Timeout for each request attempt.                                                                  | 1.14.0 |
-| `maxRetries`                | `3`                         | Maximum number of retries after a failed request, `0` disables retries.                            | 1.14.0 |
-| `retry.initialBackoff`      | `500ms`                     | Delay before the first retry, doubled for each further retry up to 1 minute.                       | 1.14.0 |
-| `maxConcurrencyPerExecutor` | `20`                        | Maximum number of parallel requests in each executor.                                              | 1.14.0 |
-| `cache.maxSize`             | `1000`                      | Maximum number of responses, and of embeddings, cached in each executor, `0` disables the cache.   | 1.14.0 |
+|           Option            |           Default           |                                                      Meaning                                                      | Since  |
+|-----------------------------|-----------------------------|-------------------------------------------------------------------------------------------------------------------|--------|
+| `provider`                  | (required)                  | LLM provider, `openai` or `anthropic`.                                                                            | 1.14.0 |
+| `model`                     | (required)                  | Model used by all functions, unless overridden for a function.                                                    | 1.14.0 |
+| `<func_name>.model`         | value of `model`            | Model used by the given function, e.g. `ai_gen.model` for `ai_gen`. See below for `ai_similarity`.                | 1.14.0 |
+| `ai_similarity.model`       | (none)                      | Embedding model, required by `ai_similarity`, e.g. `text-embedding-3-small`.                                      | 1.14.0 |
+| `openai.baseUrl`            | `https://api.openai.com/v1` | Base URL of the OpenAI compatible server, usually ends with `/v1`.                                                | 1.14.0 |
+| `openai.apiKey`             | (none)                      | API key, required by the `openai` provider. See [API Keys](#ai-api-keys).                                         | 1.14.0 |
+| `anthropic.baseUrl`         | `https://api.anthropic.com` | Base URL of the Anthropic API, without `/v1`.                                                                     | 1.14.0 |
+| `anthropic.apiKey`          | (none)                      | API key, required by the `anthropic` provider. See [API Keys](#ai-api-keys).                                      | 1.14.0 |
+| `anthropic.maxTokens`       | `4096`                      | Maximum number of output tokens per request, including thinking tokens.                                           | 1.14.0 |
+| `anthropic.version`         | `2023-06-01`                | Value of the `anthropic-version` request header.                                                                  | 1.14.0 |
+| `http.connectTimeout`       | `5s`                        | Timeout for connecting to the provider.                                                                           | 1.14.0 |
+| `http.requestTimeout`       | `5m`                        | Timeout for each request attempt.                                                                                 | 1.14.0 |
+| `maxRetries`                | `3`                         | Maximum number of retries after a failed request, `0` disables retries.                                           | 1.14.0 |
+| `retry.initialBackoff`      | `500ms`                     | Delay before the first retry, doubled for each further retry up to 1 minute, then randomly reduced by up to half. | 1.14.0 |
+| `maxConcurrencyPerExecutor` | `20`                        | Maximum number of parallel requests in each executor.                                                             | 1.14.0 |
+| `cache.maxSize`             | `64m`                       | Maximum memory for cached responses, and for cached embeddings, in each executor, `0` disables the cache.         | 1.14.0 |
 
 (ai-api-keys)=
 
@@ -128,6 +128,9 @@ The `openai.apiKey` and `anthropic.apiKey` options accept:
 Environment variables and files are read where the function runs, usually on the executors, so they must be
 available on every executor. For example, an environment variable can be passed to the executors by
 `spark.executorEnv.<name>`, and a file can be mounted from a Kubernetes Secret.
+
+Spark may also run the functions on the driver, for example for inline `VALUES`, or `ai_similarity` with constant
+arguments, so the driver needs the key and network access to the provider too.
 
 The default `spark.redaction.regex` does not match the option names, so a key that is set directly is visible in
 the `SET` output, on the web UI, and in the event logs. To redact it, add `api[.]?key` to the pattern:
@@ -196,6 +199,8 @@ ORDER BY score DESC
 LIMIT 10;
 ```
 
+Filter out empty strings, because some providers reject them, which fails the query.
+
 Compute the score in a subquery as above, because `ORDER BY ai.ai_similarity(...) LIMIT n` also calls the function
 on the driver.
 
@@ -215,6 +220,7 @@ FROM (SELECT comment, ai.ai_classify(comment, '["praise", "complaint"]') AS r FR
 ```
 
 `confidence_score` is estimated by the model itself, so it is not a calibrated probability.
+It is null if the value is null.
 
 `options` is a map of strings. Options which are not listed below are rejected.
 
@@ -327,7 +333,8 @@ SELECT ai_gen('Tell me a joke');
 1. Each row sends one request, or two for `ai_similarity`, unless the response is cached. Filter the rows before
    calling the functions, and save the results to a table if they are used more than once, because running the
    query again may call the LLM again.
-2. The cache is kept in the memory of each executor, and is not shared between executors.
+2. The cache is kept in the memory of each executor, and is not shared between executors. Tasks that request the
+   same text at the same time may each call the LLM. The size limit applies to each distinct catalog configuration.
 3. `maxConcurrencyPerExecutor` applies to each executor and each distinct catalog configuration. It is neither
    a limit for the whole application nor a rate limit. A task sends one request at a time, so an executor sends
    at most as many parallel requests as it has running tasks. To reduce the load on the provider, also limit the

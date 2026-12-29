@@ -18,20 +18,20 @@
 package org.apache.kyuubi.spark.connector.ai
 
 import java.io.IOException
+import java.lang.{Float => JFloat}
 import java.net.URI
 import java.net.http.{HttpClient, HttpRequest, HttpResponse, HttpTimeoutException}
 import java.nio.charset.StandardCharsets
 import java.time.Duration
 import java.util.Locale
-import java.util.concurrent.{ExecutionException, Semaphore, TimeoutException, TimeUnit}
+import java.util.concurrent.{ExecutionException, Semaphore, ThreadLocalRandom, TimeoutException, TimeUnit}
 
-import scala.annotation.tailrec
 import scala.jdk.CollectionConverters._
 
 import com.fasterxml.jackson.core.JsonProcessingException
 import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import com.fasterxml.jackson.databind.node.ObjectNode
-import com.google.common.cache.{Cache, CacheBuilder}
+import com.google.common.cache.{Cache, CacheBuilder, Weigher}
 import com.google.common.util.concurrent.UncheckedExecutionException
 
 trait AiClient {
@@ -86,14 +86,32 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
   private val concurrencyLimiter: Semaphore = new Semaphore(config.maxConcurrencyPerExecutor)
 
   // Keyed by model and prompt.
-  private val completionCache: Option[Cache[(String, AiPrompt), String]] = newCache()
+  private val completionCache: Option[Cache[(String, AiPrompt), String]] =
+    newCache { case ((model, prompt), response) =>
+      AbstractAiClient.stringBytes(model, prompt.userMessage, response) +
+        prompt.instructions.map(AbstractAiClient.stringBytes(_)).getOrElse(0L)
+    }
 
   // Keyed by model and text.
-  private val embeddingCache: Option[Cache[(String, String), Array[Float]]] = newCache()
+  private val embeddingCache: Option[Cache[(String, String), Array[Float]]] =
+    newCache { case ((model, text), embedding) =>
+      AbstractAiClient.stringBytes(model, text) + embedding.length.toLong * JFloat.BYTES
+    }
 
-  private def newCache[K <: AnyRef, V <: AnyRef](): Option[Cache[K, V]] = {
-    if (config.cacheMaxSize > 0) {
-      Some(CacheBuilder.newBuilder().maximumSize(config.cacheMaxSize).build[K, V]())
+  private def newCache[K <: AnyRef, V <: AnyRef](
+      sizeInBytes: ((K, V)) => Long): Option[Cache[K, V]] = {
+    if (config.cacheMaxSizeBytes > 0) {
+      val weigher: Weigher[K, V] = (key, value) =>
+        Math.min(
+          AbstractAiClient.CACHE_ENTRY_OVERHEAD_BYTES + sizeInBytes((key, value)),
+          Int.MaxValue)
+          .toInt
+      // Guava divides the maximum weight by the concurrency level, which limits the entry size.
+      Some(CacheBuilder.newBuilder()
+        .concurrencyLevel(1)
+        .maximumWeight(config.cacheMaxSizeBytes)
+        .weigher[K, V](weigher)
+        .build[K, V]())
     } else {
       None
     }
@@ -108,14 +126,11 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
         "[positive, negative, neutral, mixed]\n" +
         "Output only the label.",
       text)
-    val response = completion(analyzeSentimentModel, prompt)
-    // Models may add punctuation or Markdown, e.g. `**Positive**.`
-    val label = response.toLowerCase(Locale.ROOT).replaceAll("^[^a-z]+|[^a-z]+$", "")
-    val sentiment = Some(label).filter(AbstractAiClient.SENTIMENTS.contains)
-    if (sentiment.isEmpty) {
-      discardCompletion(analyzeSentimentModel, prompt, response)
+    completion[Option[String]](analyzeSentimentModel, prompt, _.isDefined) { response =>
+      // Models may add punctuation or Markdown, e.g. `**Positive**.`
+      val label = response.toLowerCase(Locale.ROOT).replaceAll("^[^a-z]+|[^a-z]+$", "")
+      Some(label).filter(AbstractAiClient.SENTIMENTS.contains)
     }
-    sentiment
   }
 
   override private[ai] def classify(
@@ -128,7 +143,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       return ClassifyTask.parse("[]", labelNames, options)
     }
     val prompt = ClassifyTask.prompt(content, labelsJson, options)
-    structuredCompletion(classifyModel, prompt)(ClassifyTask.parse(_, labelNames, options))
+    completion[JsonNode](classifyModel, prompt)(ClassifyTask.parse(_, labelNames, options))
   }
 
   override private[ai] def extract(
@@ -141,7 +156,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       return ExtractTask.parse("{}", parsedSchema, options)
     }
     val prompt = ExtractTask.prompt(content, schemaJson, parsedSchema, options)
-    structuredCompletion(extractModel, prompt)(ExtractTask.parse(_, parsedSchema, options))
+    completion[JsonNode](extractModel, prompt)(ExtractTask.parse(_, parsedSchema, options))
   }
 
   override def fixGrammar(text: String): String = {
@@ -152,11 +167,11 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       "Fix the grammar of the text in the user message.\n" +
         "Output only the text.",
       text)
-    completion(fixGrammarModel, prompt)
+    textCompletion(fixGrammarModel, prompt)
   }
 
   override def generate(prompt: String): String = {
-    completion(generateModel, AiPrompt(prompt))
+    textCompletion(generateModel, AiPrompt(prompt))
   }
 
   override def mask(content: String, classifiers: Seq[String]): String = {
@@ -165,7 +180,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       return content
     }
     try {
-      completion(maskModel, MaskTask.prompt(content, names))
+      textCompletion(maskModel, MaskTask.prompt(content, names))
     } catch {
       // The provider may quote the unmasked content.
       case e: AiFunctionException => throw e.withoutProviderMessage
@@ -196,7 +211,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
         limit +
         "Output only the summary.",
       content)
-    completion(summarizeModel, prompt)
+    textCompletion(summarizeModel, prompt)
   }
 
   override def translate(text: String, language: String): String = {
@@ -210,57 +225,36 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
         "Output only the translated text.\n" +
         "Language: " + languageJson,
       text)
-    completion(translateModel, prompt)
+    textCompletion(translateModel, prompt)
   }
 
-  private def completion(model: String, prompt: AiPrompt): String =
-    cached(completionCache, (model, prompt))(generateCompletion(model, prompt))
+  private def textCompletion(model: String, prompt: AiPrompt): String =
+    completion[String](model, prompt)(identity)
 
-  private def structuredCompletion[T](model: String, prompt: AiPrompt)(parse: String => T): T = {
-    val response = completion(model, prompt)
-    try {
-      parse(response)
-    } catch {
-      case e: AiFunctionException =>
-        discardCompletion(model, prompt, response)
-        throw e
+  // Tasks do not share a request for the same key, because Guava does not allow interrupting a task
+  // that waits for another one. So they may send a few duplicate requests at the same time.
+
+  /** Parses the response, which is cached only if it is parsed to a valid result. */
+  private def completion[T](
+      model: String,
+      prompt: AiPrompt,
+      isValid: T => Boolean = (_: T) => true)(parse: String => T): T = {
+    val key = (model, prompt)
+    val cached = completionCache.flatMap(cache => Option(cache.getIfPresent(key)))
+    val response = cached.getOrElse(generateCompletion(model, prompt))
+    val result = parse(response)
+    if (cached.isEmpty && isValid(result)) {
+      completionCache.foreach(_.put(key, response))
     }
+    result
   }
 
-  private def discardCompletion(model: String, prompt: AiPrompt, response: String): Unit = {
-    // A concurrent retry may have already cached a different response.
-    completionCache.foreach(_.asMap().remove((model, prompt), response))
-  }
-
-  private def embedding(model: String, text: String): Array[Float] =
-    cached(embeddingCache, (model, text))(generateEmbedding(model, text))
-
-  @tailrec
-  private def cached[K <: AnyRef, V <: AnyRef](
-      cache: Option[Cache[K, V]],
-      key: K)(load: => V): V = {
-    if (cache.isEmpty) {
-      return load
-    }
-    val result =
-      try {
-        Some(cache.get.get(key, () => load))
-      } catch {
-        case e @ (_: ExecutionException | _: UncheckedExecutionException) =>
-          e.getCause match {
-            // Callers with the same key share one load. If the loading thread was interrupted but
-            // this one was not, load again instead of failing an unrelated task.
-            case ai: AiFunctionException
-                if ai.getCause.isInstanceOf[InterruptedException] &&
-                  !Thread.currentThread().isInterrupted => None
-            case ai: AiFunctionException => throw ai
-            case other =>
-              throw new AiFunctionException("Failed to call the AI provider", other, true)
-          }
-      }
-    result match {
-      case Some(value) => value
-      case None => cached(cache, key)(load)
+  private def embedding(model: String, text: String): Array[Float] = {
+    val key = (model, text)
+    embeddingCache.flatMap(cache => Option(cache.getIfPresent(key))).getOrElse {
+      val result = generateEmbedding(model, text)
+      embeddingCache.foreach(_.put(key, result))
+      result
     }
   }
 
@@ -411,7 +405,9 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
   private def computeExponentialBackoffMs(attempt: Int): Long = {
     val shift = Math.min(attempt, 16)
     val initial = Math.min(config.retryInitialBackoffMs, AbstractAiClient.MAX_RETRY_BACKOFF_MS)
-    Math.min(initial << shift, AbstractAiClient.MAX_RETRY_BACKOFF_MS)
+    val backoff = Math.min(initial << shift, AbstractAiClient.MAX_RETRY_BACKOFF_MS)
+    // Tasks which failed at the same time should not retry at the same time.
+    ThreadLocalRandom.current().nextLong(backoff - backoff / 2, backoff + 1)
   }
 
   private def sleepBeforeRetry(delayMs: Long, uri: URI, model: String): Unit = {
@@ -445,12 +441,16 @@ object AbstractAiClient {
       squaredNormB += b(i).toDouble * b(i)
       i += 1
     }
-    if (squaredNormA == 0 || squaredNormB == 0) {
-      throw new AiFunctionException("Embedding must not be a zero vector")
-    }
     val similarity = dot / (math.sqrt(squaredNormA) * math.sqrt(squaredNormB))
     math.max(-1.0, math.min(1.0, similarity)).toFloat
   }
+
+  // The entry, key and value objects, in addition to the text and embeddings.
+  private val CACHE_ENTRY_OVERHEAD_BYTES = 256L
+
+  // An upper bound, a string with only Latin-1 characters takes half of it.
+  private def stringBytes(values: String*): Long =
+    values.map(_.length.toLong * Character.BYTES).sum
 
   val CONTENT_TYPE_JSON_UTF8 = "application/json; charset=utf-8"
   val MAX_RETRY_BACKOFF_MS = 60000L
@@ -540,13 +540,18 @@ class OpenAiClient(config: AiConfig) extends AbstractAiClient(config) {
       throw new AiFunctionException(
         s"No embedding from AI provider at $embeddingsUri for model $model")
     }
-    embedding.elements().asScala.map { element =>
-      if (!element.isNumber || !java.lang.Float.isFinite(element.floatValue())) {
+    val vector = embedding.elements().asScala.map { element =>
+      if (!element.isNumber || !JFloat.isFinite(element.floatValue())) {
         throw new AiFunctionException(
           s"Invalid embedding from AI provider at $embeddingsUri for model $model")
       }
       element.floatValue()
     }.toArray
+    if (vector.forall(_ == 0)) {
+      throw new AiFunctionException(
+        s"AI provider at $embeddingsUri for model $model returned a zero vector")
+    }
+    vector
   }
 
   private def post(uri: URI, body: ObjectNode, model: String): JsonNode = {
@@ -658,7 +663,7 @@ object AiClientRegistry {
     try {
       clients.get(config, () => createClient(config))
     } catch {
-      case e: ExecutionException =>
+      case e @ (_: ExecutionException | _: UncheckedExecutionException) =>
         throw new AiFunctionException("Failed to initialize AI client", e.getCause, true)
     }
   }

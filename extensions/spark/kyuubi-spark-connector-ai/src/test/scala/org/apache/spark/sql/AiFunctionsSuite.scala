@@ -23,8 +23,8 @@ import java.net.http.HttpTimeoutException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.{Collections, Locale}
-import java.util.concurrent.{CopyOnWriteArrayList, CountDownLatch, TimeUnit}
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{CopyOnWriteArrayList, CountDownLatch, Executors, TimeUnit}
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReferenceArray}
 
 import scala.jdk.CollectionConverters._
 import scala.util.Try
@@ -46,7 +46,6 @@ import org.apache.spark.sql.test.SharedSparkSession
 import org.apache.spark.sql.types.{ArrayType, DataType, IntegerType, StringType, StructField, StructType, VariantType}
 import org.apache.spark.sql.util.CaseInsensitiveStringMap
 import org.apache.spark.unsafe.types.UTF8String
-import org.scalatest.time.SpanSugar._
 
 import org.apache.kyuubi.spark.connector.ai._
 
@@ -66,7 +65,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       headers: Map[String, String] = Map.empty,
       beforeBody: () => Unit = () => ())
 
-  private class MockLlmServer(handler: RecordedRequest => MockResponse) {
+  private class MockLlmServer(handler: RecordedRequest => MockResponse, parallelism: Int) {
+    private val executor = Executors.newFixedThreadPool(parallelism)
     private val server: HttpServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0)
     val requests: CopyOnWriteArrayList[RecordedRequest] = new CopyOnWriteArrayList()
 
@@ -100,6 +100,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           os.close()
         }
       })
+    server.setExecutor(executor)
     server.start()
 
     def baseUrl: String = s"http://127.0.0.1:${server.getAddress.getPort}"
@@ -113,7 +114,10 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
 
     def clearRequests(): Unit = requests.clear()
 
-    def stop(): Unit = server.stop(0)
+    def stop(): Unit = {
+      server.stop(0)
+      executor.shutdownNow()
+    }
   }
 
   /** Returns the instructions, if any, and the user message. */
@@ -155,9 +159,9 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     mapper.writeValueAsString(root)
   }
 
-  private def withMockServer(handler: RecordedRequest => MockResponse)(
+  private def withMockServer(handler: RecordedRequest => MockResponse, parallelism: Int = 1)(
       f: MockLlmServer => Unit): Unit = {
-    val server = new MockLlmServer(handler)
+    val server = new MockLlmServer(handler, parallelism)
     try {
       f(server)
     } finally {
@@ -819,11 +823,11 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       val secret = "test-secret"
       for {
         provider <- Seq(AiProvider.OpenAi, AiProvider.Anthropic)
-        cacheSize <- Seq(0L, 1L)
+        cacheSize <- Seq(0L, 1024L)
       } {
         val config = testConfig(provider, server).copy(
           apiKeySpec = s"$secret\nsecond-line",
-          cacheMaxSize = cacheSize)
+          cacheMaxSizeBytes = cacheSize)
         val e = intercept[AiFunctionException](AiClientRegistry.get(config).generate("hi"))
         assert(e.affectsAllRows)
         Iterator.iterate(e: Throwable)(_.getCause).takeWhile(_ != null).foreach { cause =>
@@ -858,10 +862,12 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         "model" -> "gpt-4o-mini",
         "openai.baseUrl" -> server.openAiBaseUrl,
         "openai.apiKey" -> "k",
-        "cache.maxSize" -> "100")
+        "cache.maxSize" -> "1m")
       withAiCatalog("llm_cached", cachedOpts) {
+        // Use one task, because tasks do not wait for the request of each other.
         val rows = sql(
-          "SELECT llm_cached.ai.ai_gen(v) FROM VALUES ('same'), ('same'), ('other') AS t(v)")
+          "SELECT llm_cached.ai.ai_gen(v) FROM (SELECT /*+ COALESCE(1) */ v " +
+            "FROM VALUES ('same'), ('same'), ('other') AS t(v))")
           .collect()
           .map(_.getString(0))
         assert(rows(0) === rows(1))
@@ -879,6 +885,36 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         assert(rows(0) !== rows(1))
         assert(server.requestCount === 2)
       }
+    }
+  }
+
+  test("cache is limited by the size of texts and embeddings") {
+    withMockServer { req =>
+      if (req.path == "/v1/embeddings") {
+        val embedding = Seq.fill(1024)("1").mkString("[", ",", "]")
+        MockResponse(200, s"""{"data":[{"embedding":$embedding}]}""")
+      } else {
+        MockResponse(200, openAiResponse("ok"))
+      }
+    } { server =>
+      def requestCountOfTwoCalls(cacheMaxSizeBytes: Long)(call: AiClient => Unit): Int = {
+        val client = AiClientRegistry.get(testConfig(AiProvider.OpenAi, server).copy(
+          similarityModel = Some("emb"),
+          cacheMaxSizeBytes = cacheMaxSizeBytes))
+        server.clearRequests()
+        call(client)
+        call(client)
+        server.requestCount
+      }
+
+      // 2 bytes for each character, 4 bytes for each dimension
+      val text = "x" * 2048
+      Seq[AiClient => Unit](_.generate(text), _.fixGrammar(text)).foreach { call =>
+        assert(requestCountOfTwoCalls(4096)(call) === 2)
+        assert(requestCountOfTwoCalls(8192)(call) === 1)
+      }
+      assert(requestCountOfTwoCalls(4096)(_.similarity("a", "b")) === 4)
+      assert(requestCountOfTwoCalls(16384)(_.similarity("a", "b")) === 2)
     }
   }
 
@@ -1128,7 +1164,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       } else if (prompt.endsWith("{\"k\":\"v\"}")) {
         """[{"value":"b"}]"""
       } else if (prompt.endsWith("no rationale")) {
-        """[{"value":"a","rationale":null},{"value":"b"}]"""
+        """[{"value":"a","rationale":null},{"value":"b"},{"value":"a","rationale":"again"}]"""
       } else {
         "not-json"
       }
@@ -1195,6 +1231,8 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         assert(prompt.contains("""{"a": {"value": <string>, "confidence_score": <number>}, """))
         assert(prompt.contains("\"confidence_score\" is a number between 0 and 1"))
         """{"a":{"value":"x","confidence_score":0.5},"b":null}"""
+      } else if (prompt.endsWith("unknown label")) {
+        """{"a":{"value":"GBP","confidence_score":0.95}}"""
       } else if (prompt.endsWith("bare")) {
         """{"a":"x"}"""
       } else {
@@ -1215,6 +1253,10 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
           "2.1",
           """{"a":{"value":"x","confidence_score":0.5},
             |"b":{"value":null,"confidence_score":null}}""".stripMargin))
+      checkVariant(
+        """llm.ai.ai_extract('unknown label', '{"a": {"type": "enum", "labels": ["USD"]}}',
+          |map('enableConfidenceScores', 'true'))""".stripMargin,
+        variantResult("2.1", """{"a":{"value":null,"confidence_score":null}}"""))
       checkVariant(
         """llm.ai.ai_extract('bare', '["a"]', map('enableConfidenceScores', 'true'))""",
         variantError(
@@ -1377,7 +1419,11 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
   private case class CodegenConfig(wholeStage: String, mode: Any)
 
   test("ai_similarity rejects malformed embeddings before caching") {
-    Seq("[1,null]", """[1,"bad"]""", "[1,1e50]").foreach { invalid =>
+    Seq(
+      "[1,null]" -> "Invalid embedding",
+      """[1,"bad"]""" -> "Invalid embedding",
+      "[1,1e50]" -> "Invalid embedding",
+      "[0,0]" -> "zero vector").foreach { case (invalid, message) =>
       val calls = new AtomicInteger()
       withMockServer { _ =>
         val embedding = if (calls.incrementAndGet() == 1) invalid else "[1,0]"
@@ -1386,7 +1432,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         val config = testConfig(AiProvider.OpenAi, server).copy(similarityModel = Some("emb"))
         val client = AiClientRegistry.get(config)
         val e = intercept[AiFunctionException](client.similarity("a", "b"))
-        assert(e.getMessage.contains("Invalid embedding"))
+        assert(e.getMessage.contains(message))
         assert(client.similarity("a", "b") === 1.0f)
         assert(server.requestCount === 3)
       }
@@ -1666,37 +1712,44 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
   }
 
-  test("interrupting one caller does not fail others sharing the same completion") {
-    val firstRequestReceived = new CountDownLatch(1)
-    val releaseFirstRequest = new CountDownLatch(1)
-    withMockServer { _ =>
-      firstRequestReceived.countDown()
-      releaseFirstRequest.await(30, TimeUnit.SECONDS)
-      MockResponse(200, openAiResponse("ok"))
-    } { server =>
+  test("callers with the same prompt do not wait for each other") {
+    val requestsReceived = new CountDownLatch(2)
+    val releaseRequests = new CountDownLatch(1)
+    withMockServer(
+      _ => {
+        requestsReceived.countDown()
+        releaseRequests.await(30, TimeUnit.SECONDS)
+        MockResponse(200, openAiResponse("ok"))
+      },
+      parallelism = 2) { server =>
       val client = AiClientRegistry.get(testConfig(AiProvider.OpenAi, server))
-      @volatile var loaderResult: Try[String] = null
-      @volatile var waiterResult: Try[String] = null
-      val loader = new Thread(() => loaderResult = Try(client.generate("same")))
-      val waiter = new Thread(() => waiterResult = Try(client.generate("same")))
-      try {
-        loader.start()
-        assert(firstRequestReceived.await(30, TimeUnit.SECONDS))
-        waiter.start()
-        eventually(timeout(30.seconds), interval(10.milliseconds)) {
-          assert(waiter.getState === Thread.State.WAITING)
-        }
-        assert(server.requestCount === 1)
-
-        loader.interrupt()
-        loader.join(30000)
-        assert(loaderResult.failed.get.getCause.isInstanceOf[InterruptedException])
-      } finally {
-        releaseFirstRequest.countDown()
+      val results = new AtomicReferenceArray[Try[String]](2)
+      val callers = (0 until 2).map { i =>
+        new Thread(() => results.set(i, Try(client.generate("same"))))
       }
-      waiter.join(30000)
-      assert(waiterResult.get === "ok")
+      try {
+        callers.foreach(_.start())
+        assert(requestsReceived.await(30, TimeUnit.SECONDS))
+        callers(1).interrupt()
+        callers(1).join(10000)
+        assert(!callers(1).isAlive)
+        assert(results.get(1).failed.get.getCause.isInstanceOf[InterruptedException])
+      } finally {
+        releaseRequests.countDown()
+      }
+      callers(0).join(30000)
+      assert(results.get(0).get === "ok")
+      assert(client.generate("same") === "ok")
       assert(server.requestCount === 2)
+    }
+  }
+
+  test("client initialization errors are reported as AiFunctionException") {
+    withMockServer(_ => MockResponse(200, "{}")) { server =>
+      val config = testConfig(AiProvider.OpenAi, server).copy(baseUrl = "http://bad host")
+      val e = intercept[AiFunctionException](AiClientRegistry.get(config))
+      assert(e.affectsAllRows)
+      assert(e.getMessage.contains("Failed to initialize AI client"))
     }
   }
 
@@ -1844,6 +1897,17 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         "model" -> "gpt-4o-mini",
         "openai.apiKey" -> "k",
         "maxConcurrencyPerExecutor" -> "0"))
+    }
+
+    val openAiProps = Map("provider" -> "openai", "model" -> "m", "openai.apiKey" -> "k")
+    assert(parse(openAiProps).cacheMaxSizeBytes === 64L * 1024 * 1024)
+    Seq("0" -> 0L, "100" -> 100L, "10k" -> 10240L, "2g" -> 2L * 1024 * 1024 * 1024).foreach {
+      case (size, bytes) =>
+        assert(parse(openAiProps + ("cache.maxSize" -> size)).cacheMaxSizeBytes === bytes)
+    }
+    Seq("-1", "1.5m", "big", "9223372036854775807g").foreach { size =>
+      val e = intercept[IllegalArgumentException](parse(openAiProps + ("cache.maxSize" -> size)))
+      assert(e.getMessage.contains("'cache.maxSize' must be a valid size"))
     }
 
     val catalog = new AiFunctionCatalog()

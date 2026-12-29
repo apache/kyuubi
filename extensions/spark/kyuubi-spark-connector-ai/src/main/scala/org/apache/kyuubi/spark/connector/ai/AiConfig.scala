@@ -53,7 +53,7 @@ case class AiConfig(
     anthropicVersion: String = AiConfig.DEFAULT_ANTHROPIC_VERSION,
     connectTimeoutMs: Long = AiConfig.DEFAULT_CONNECT_TIMEOUT_MS,
     requestTimeoutMs: Long = AiConfig.DEFAULT_REQUEST_TIMEOUT_MS,
-    cacheMaxSize: Long = AiConfig.DEFAULT_CACHE_MAX_SIZE,
+    cacheMaxSizeBytes: Long = AiConfig.DEFAULT_CACHE_MAX_SIZE_BYTES,
     maxRetries: Int = AiConfig.DEFAULT_MAX_RETRIES,
     retryInitialBackoffMs: Long = AiConfig.DEFAULT_RETRY_INITIAL_BACKOFF_MS,
     maxConcurrencyPerExecutor: Int = AiConfig.DEFAULT_MAX_CONCURRENCY_PER_EXECUTOR)
@@ -103,7 +103,7 @@ case class AiConfig(
     // logs.
     val redactedBaseUrl = baseUrl.replaceFirst("//[^/]*@", "//<redacted>@")
     s"AiConfig(provider=${provider.name}, model=$model, baseUrl=$redactedBaseUrl, " +
-      s"apiKey=<redacted>, cacheMaxSize=$cacheMaxSize, maxRetries=$maxRetries, " +
+      s"apiKey=<redacted>, cacheMaxSizeBytes=$cacheMaxSizeBytes, maxRetries=$maxRetries, " +
       s"maxConcurrencyPerExecutor=$maxConcurrencyPerExecutor)"
   }
 }
@@ -170,7 +170,7 @@ object AiConfig {
   val DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
   val DEFAULT_CONNECT_TIMEOUT_MS = 5000L
   val DEFAULT_REQUEST_TIMEOUT_MS = 300000L
-  val DEFAULT_CACHE_MAX_SIZE = 1000L
+  val DEFAULT_CACHE_MAX_SIZE_BYTES: Long = 64L * 1024 * 1024
   val DEFAULT_MAX_RETRIES = 3
   val DEFAULT_RETRY_INITIAL_BACKOFF_MS = 500L
   val DEFAULT_MAX_CONCURRENCY_PER_EXECUTOR = 20
@@ -210,10 +210,10 @@ object AiConfig {
       options,
       OPTION_HTTP_REQUEST_TIMEOUT,
       DEFAULT_REQUEST_TIMEOUT_MS)
-    val cacheMaxSize = getNonNegativeLong(
+    val cacheMaxSizeBytes = getSizeInBytes(
       options,
       OPTION_CACHE_MAX_SIZE,
-      DEFAULT_CACHE_MAX_SIZE)
+      DEFAULT_CACHE_MAX_SIZE_BYTES)
     val maxRetries = getNonNegativeInt(
       options,
       OPTION_MAX_RETRIES,
@@ -245,7 +245,7 @@ object AiConfig {
       anthropicVersion = anthropicVersion,
       connectTimeoutMs = connectTimeoutMs,
       requestTimeoutMs = requestTimeoutMs,
-      cacheMaxSize = cacheMaxSize,
+      cacheMaxSizeBytes = cacheMaxSizeBytes,
       maxRetries = maxRetries,
       retryInitialBackoffMs = retryInitialBackoffMs,
       maxConcurrencyPerExecutor = maxConcurrencyPerExecutor)
@@ -313,24 +313,19 @@ object AiConfig {
     }.getOrElse(defaultValue)
   }
 
-  private def getNonNegativeLong(
+  private def getSizeInBytes(
       options: CaseInsensitiveStringMap,
       key: String,
       defaultValue: Long): Long = {
     getOption(options, key).map { raw =>
-      val value =
-        try {
-          raw.toLong
-        } catch {
-          case e: NumberFormatException =>
-            throw new IllegalArgumentException(
-              s"AI catalog option '$key' must be a valid long, got: '$raw'",
-              e)
-        }
-      if (value < 0) {
-        throw new IllegalArgumentException(s"AI catalog option '$key' must be >= 0, got: $value")
+      try {
+        JavaUtils.byteStringAsBytes(raw)
+      } catch {
+        case e: IllegalArgumentException =>
+          throw new IllegalArgumentException(
+            s"AI catalog option '$key' must be a valid size, e.g. 64m, got: '$raw'",
+            e)
       }
-      value
     }.getOrElse(defaultValue)
   }
 

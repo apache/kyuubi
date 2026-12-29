@@ -252,12 +252,14 @@ private[ai] object ClassifyTask {
     if (!options.multilabel && root.size() > 1) {
       throw invalidResponse("expected a single label")
     }
-    val result = mapper.createArrayNode()
-    root.elements().asScala.foreach { node =>
-      val label = node.path(VALUE)
+    root.elements().asScala.map(_.path(VALUE)).foreach { label =>
       if (!label.isTextual || !labelNames.contains(label.asText())) {
         throw invalidResponse("the label is not one of the provided labels")
       }
+    }
+    val result = mapper.createArrayNode()
+    root.elements().asScala.distinctBy(_.path(VALUE).asText()).foreach { node =>
+      val label = node.path(VALUE)
       val item = result.addObject().put(VALUE, label.asText())
       if (options.enableConfidenceScores) {
         item.set[JsonNode](CONFIDENCE_SCORE, confidenceScore(node))
@@ -458,10 +460,8 @@ private[ai] object ExtractTask {
           convertScalar(name, if (withConfidenceScore) node.path(VALUE) else node, scalar)
         result.set[JsonNode](VALUE, value)
         if (withConfidenceScore) {
-          val score =
-            if (value.isNull && !node.path(CONFIDENCE_SCORE).isNumber) value
-            else confidenceScore(node)
-          result.set[JsonNode](CONFIDENCE_SCORE, score)
+          // The score is for the value of the model, which may be a discarded enum label.
+          result.set[JsonNode](CONFIDENCE_SCORE, if (value.isNull) value else confidenceScore(node))
         }
         result
     }
