@@ -126,33 +126,37 @@ class KyuubiOperationPerUserSuite
   }
 
   test("ensure two connections share the same engine when specifying subdomain.") {
-    withSessionConf()(
-      Map(
-        KyuubiConf.ENGINE_SHARE_LEVEL_SUBDOMAIN.key -> "abc"))(Map.empty) {
+    // Keep the default engine active while the subdomain engine starts so the next discovery
+    // cannot race with idle shutdown.
+    withJdbcStatement() { _ =>
+      withSessionConf()(
+        Map(
+          KyuubiConf.ENGINE_SHARE_LEVEL_SUBDOMAIN.key -> "abc"))(Map.empty) {
 
-      var r1: String = null
-      var r2: String = null
-      new Thread {
-        override def run(): Unit = withJdbcStatement() { statement =>
-          val res = statement.executeQuery("set spark.app.name")
-          assert(res.next())
-          r1 = res.getString("value")
+        var r1: String = null
+        var r2: String = null
+        new Thread {
+          override def run(): Unit = withJdbcStatement() { statement =>
+            val res = statement.executeQuery("set spark.app.name")
+            assert(res.next())
+            r1 = res.getString("value")
+          }
+        }.start()
+
+        new Thread {
+          override def run(): Unit = withJdbcStatement() { statement =>
+            val res = statement.executeQuery("set spark.app.name")
+            assert(res.next())
+            r2 = res.getString("value")
+          }
+        }.start()
+
+        eventually(timeout(120.seconds), interval(100.milliseconds)) {
+          assert(r1 != null && r2 != null)
         }
-      }.start()
 
-      new Thread {
-        override def run(): Unit = withJdbcStatement() { statement =>
-          val res = statement.executeQuery("set spark.app.name")
-          assert(res.next())
-          r2 = res.getString("value")
-        }
-      }.start()
-
-      eventually(timeout(120.seconds), interval(100.milliseconds)) {
-        assert(r1 != null && r2 != null)
+        assert(r1 === r2)
       }
-
-      assert(r1 === r2)
     }
   }
 
