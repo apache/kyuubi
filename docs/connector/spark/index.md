@@ -32,6 +32,7 @@ purpose.
 ```{toctree}
 :maxdepth: 2
 
+ai
 delta_lake
 delta_lake_with_azure_blob
 hudi

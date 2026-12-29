@@ -115,10 +115,10 @@ upload_nexus_staging() {
     -s "${KYUUBI_DIR}/build/release/asf-settings.xml" \
     -pl extensions/spark/kyuubi-extension-spark-4-0 -am
 
-  # Spark Extension Plugin for Spark 4.1 and Scala 2.13
+  # Spark Extension Plugin and AI Connector for Spark 4.1 and Scala 2.13
   ${KYUUBI_DIR}/build/mvn clean deploy -DskipTests -Papache-release,flink-provided,spark-provided,hive-provided,spark-4.1,scala-2.13 \
     -s "${KYUUBI_DIR}/build/release/asf-settings.xml" \
-    -pl extensions/spark/kyuubi-extension-spark-4-1 -am
+    -pl extensions/spark/kyuubi-extension-spark-4-1,extensions/spark/kyuubi-spark-connector-ai -am
 
   # Spark Extension Plugin for Spark 4.2 and Scala 2.13
   ${KYUUBI_DIR}/build/mvn clean deploy -DskipTests -Papache-release,flink-provided,spark-provided,hive-provided,spark-4.2,scala-2.13 \
