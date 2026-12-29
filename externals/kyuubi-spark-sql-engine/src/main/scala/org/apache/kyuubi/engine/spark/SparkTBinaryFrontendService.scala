@@ -126,10 +126,22 @@ object SparkTBinaryFrontendService extends Logging {
     addHiveToken(sc, hiveTokens, oldCreds, updateCreds)
     addOtherTokens(otherTokens, oldCreds, updateCreds)
     if (updateCreds.numberOfTokens() > 0) {
+      // Spark stores whatever we send in an AtomicReference that new executors read on
+      // startup (RetrieveSparkAppConfig). If we only send the refreshed subset, executors
+      // that register after a partial refresh will be missing tokens for nameservices
+      // whose tokens were not updated in this cycle. Build a full snapshot so every
+      // executor starts with the complete token set.
+      val fullCreds = new Credentials()
+      for ((alias, token) <- oldCreds.getTokenMap.asScala) {
+        fullCreds.addToken(alias, token)
+      }
+      for ((alias, token) <- updateCreds.getTokenMap.asScala) {
+        fullCreds.addToken(alias, token)
+      }
       info("Update delegation tokens. " +
         s"The number of tokens sent by the server is ${newCreds.numberOfTokens()}. " +
         s"The actual number of updated tokens is ${updateCreds.numberOfTokens()}.")
-      SparkContextHelper.updateDelegationTokens(sc, updateCreds)
+      SparkContextHelper.updateDelegationTokens(sc, fullCreds)
     }
   }
 
@@ -205,7 +217,7 @@ object SparkTBinaryFrontendService extends Logging {
     }
   }
 
-  private def addOtherTokens(
+  private[spark] def addOtherTokens(
       tokens: Map[Text, Token[_ <: TokenIdentifier]],
       oldCreds: Credentials,
       updateCreds: Credentials): Unit = {
