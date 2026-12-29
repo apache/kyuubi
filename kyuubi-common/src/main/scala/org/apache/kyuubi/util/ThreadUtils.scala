@@ -185,12 +185,12 @@ object ThreadUtils extends Logging {
     if (executor != null) {
       executor.shutdown()
       try {
-        executor.awaitTermination(shutdownTimeout, TimeUnit.MILLISECONDS)
+        if (!executor.awaitTermination(shutdownTimeout, TimeUnit.MILLISECONDS)) {
+          warn(s"Exceeded timeout($shutdownTimeout ms) to wait the exec-pool shutdown gracefully")
+        }
       } catch {
         case e: InterruptedException =>
-          warn(
-            s"Exceeded timeout($shutdownTimeout ms) to wait the exec-pool shutdown gracefully",
-            e)
+          warn("Interrupted while waiting for the exec-pool to shut down gracefully", e)
       }
     }
   }
