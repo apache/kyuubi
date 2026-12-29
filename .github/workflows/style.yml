@@ -90,6 +90,14 @@ jobs:
           SPOTLESS_BLACK_VERSION=$(build/mvn help:evaluate -Dexpression=spotless.python.black.version -q -DforceStdout)
           pip install black==$SPOTLESS_BLACK_VERSION
           build/mvn spotless:check ${{ matrix.profiles }} -Pspotless-python
+      - name: Scalastyle and Spotless check of modules for Spark 4.x
+        # matrix.profiles does not include these modules.
+        run: |
+          PROFILES="-Pflink-provided,hive-provided,spark-provided,scala-2.13"
+          for v in 4.0 4.1 4.2 4.3; do
+            build/mvn scalastyle:check spotless:check $PROFILES -Pspark-$v -pl extensions/spark/kyuubi-extension-spark-${v/./-}
+          done
+          build/mvn scalastyle:check spotless:check $PROFILES -Pspark-4.3 -pl extensions/spark/kyuubi-spark-connector-ai
       - name: Get NodeJS and PNPM version
         run: |
           NODEJS_VERSION=$(build/mvn help:evaluate -Dexpression=node.version -q -DforceStdout)
