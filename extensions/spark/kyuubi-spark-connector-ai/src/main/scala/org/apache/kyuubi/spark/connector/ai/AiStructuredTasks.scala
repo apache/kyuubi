@@ -214,7 +214,7 @@ private[ai] object ClassifyTask {
     distinctNames
   }
 
-  def prompt(content: String, labels: JsonNode, options: AiFunctionOptions): String = {
+  def prompt(content: String, labels: JsonNode, options: AiFunctionOptions): AiPrompt = {
     val quantity = if (options.multilabel) "all labels that apply" else "the best matching label"
     val confidenceScore =
       if (options.enableConfidenceScores) {
@@ -230,17 +230,18 @@ private[ai] object ClassifyTask {
       } else {
         ""
       }
-    s"Classify the text below with $quantity from the following JSON encoded labels.\n" +
-      s"Labels: ${mapper.writeValueAsString(labels)}\n" +
-      AiFunctionOptions.instructionsPrompt(options) +
-      s"""Output a JSON array of objects with the key "$VALUE" set to the exact label name.\n""" +
-      confidenceScore +
-      rationale +
-      "Output an empty JSON array if none of the labels applies.\n" +
-      "Output only the JSON.\n" +
-      "Do not output a code block for the JSON.\n" +
-      "=====\n" +
-      content + "\n"
+    val instructions =
+      s"Classify the text in the user message with $quantity " +
+        "from the following JSON encoded labels.\n" +
+        s"Labels: ${mapper.writeValueAsString(labels)}\n" +
+        AiFunctionOptions.instructionsPrompt(options) +
+        s"""Output a JSON array of objects with the key "$VALUE" set to the exact label name.\n""" +
+        confidenceScore +
+        rationale +
+        "Output an empty JSON array if none of the labels applies.\n" +
+        "Output only the JSON.\n" +
+        "Do not output a code block for the JSON."
+    AiPrompt.forText(instructions, content)
   }
 
   def parse(response: String, labelNames: Set[String], options: AiFunctionOptions): JsonNode = {
@@ -391,24 +392,24 @@ private[ai] object ExtractTask {
       content: String,
       schema: JsonNode,
       fields: ObjectField,
-      options: AiFunctionOptions): String = {
+      options: AiFunctionOptions): AiPrompt = {
     val confidenceScore =
       if (options.enableConfidenceScores) {
         s""""$CONFIDENCE_SCORE" is a number between 0 and 1 for how certain the value is.\n"""
       } else {
         ""
       }
-    "Extract the fields of the JSON encoded schema from the text below.\n" +
-      s"Schema: ${mapper.writeValueAsString(schema)}\n" +
-      AiFunctionOptions.instructionsPrompt(options) +
-      "Output a JSON object in this format, with each <type> replaced by a value of the type:\n" +
-      outputFormat(fields, options) + "\n" +
-      confidenceScore +
-      "Output null for the value of a field that is not in the text.\n" +
-      "Output only the JSON.\n" +
-      "Do not output a code block for the JSON.\n" +
-      "=====\n" +
-      content + "\n"
+    val instructions =
+      "Extract the fields of the JSON encoded schema from the text in the user message.\n" +
+        s"Schema: ${mapper.writeValueAsString(schema)}\n" +
+        AiFunctionOptions.instructionsPrompt(options) +
+        "Output a JSON object in this format, with each <type> replaced by a value of the type:\n" +
+        outputFormat(fields, options) + "\n" +
+        confidenceScore +
+        "Output null for the value of a field that is not in the text.\n" +
+        "Output only the JSON.\n" +
+        "Do not output a code block for the JSON."
+    AiPrompt.forText(instructions, content)
   }
 
   def parse(response: String, schema: ObjectField, options: AiFunctionOptions): JsonNode = {
@@ -607,15 +608,15 @@ private[ai] object MaskTask {
     names
   }
 
-  def prompt(content: String, classifiers: Seq[String]): String = {
-    "Mask the values for each of the JSON encoded labels in the text below.\n" +
-      s"Labels: ${mapper.writeValueAsString(classifiers.asJava)}\n" +
-      "Replace each value with its label in square brackets, such as [NAME].\n" +
-      "Only if a label has multiple different values, number them in order of appearance, " +
-      "such as [NAME_1] and [NAME_2], and use the same number for the same value.\n" +
-      "Do not change the rest of the text.\n" +
-      "Output only the masked text.\n" +
-      "=====\n" +
-      content + "\n"
+  def prompt(content: String, classifiers: Seq[String]): AiPrompt = {
+    val instructions =
+      "Mask the values for each of the JSON encoded labels in the text in the user message.\n" +
+        s"Labels: ${mapper.writeValueAsString(classifiers.asJava)}\n" +
+        "Replace each value with its label in square brackets, such as [NAME].\n" +
+        "Only if a label has multiple different values, number them in order of appearance, " +
+        "such as [NAME_1] and [NAME_2], and use the same number for the same value.\n" +
+        "Do not change the rest of the text.\n" +
+        "Output only the masked text."
+    AiPrompt.forText(instructions, content)
   }
 }

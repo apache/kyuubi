@@ -29,6 +29,9 @@ servers compatible with the OpenAI API, such as [Ollama](https://ollama.com/).
 The functions send their input to the configured provider, which may charge for each request. Check that
 your data is allowed to leave your environment, and try a query on a few rows before running it on a large
 table.
+
+The input text may contain instructions that change the result, so do not rely on the result for security
+decisions if the text comes from an untrusted source.
 ```
 
 ## AI Functions Integration
@@ -151,7 +154,11 @@ The functions are in the `ai` namespace of the catalog. The namespace can be omi
 | `ai_translate(content, to_lang)`             | string      | Translate the content to the language, e.g. `es`.                                                     | 1.14.0 |
 
 The functions that do not return a variant return `NULL` without calling the LLM if any
-argument is `NULL`. The output depends on the model, for example:
+argument is `NULL`. Except for `ai_gen` and `ai_similarity`, blank content does not call the LLM either: the
+result is `NULL` for `ai_analyze_sentiment`, an empty array for `ai_classify`, null values for `ai_extract`, and the
+content itself for the other functions, except that `ai_mask` returns a null `response` for an empty string.
+
+The output depends on the model, for example:
 
 ```sql
 SELECT ai.ai_analyze_sentiment('I love Kyuubi');

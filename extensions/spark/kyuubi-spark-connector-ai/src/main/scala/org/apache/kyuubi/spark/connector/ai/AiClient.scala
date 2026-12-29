@@ -50,6 +50,19 @@ trait AiClient {
   def translate(text: String, language: String): String
 }
 
+/**
+ * The prompt of a request, with the instructions sent as the system prompt.
+ *
+ * The user message is exactly the text of the row, because models may copy anything added to it
+ * into the result. Blank text must not be sent, because providers may reject an empty message, or
+ * models may process the instructions instead.
+ */
+case class AiPrompt(userMessage: String, instructions: Option[String] = None)
+
+object AiPrompt {
+  def forText(instructions: String, text: String): AiPrompt = AiPrompt(text, Some(instructions))
+}
+
 abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient {
 
   protected val objectMapper: ObjectMapper = new ObjectMapper()
@@ -73,7 +86,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
   private val concurrencyLimiter: Semaphore = new Semaphore(config.maxConcurrencyPerExecutor)
 
   // Keyed by model and prompt.
-  private val completionCache: Option[Cache[(String, String), String]] = newCache()
+  private val completionCache: Option[Cache[(String, AiPrompt), String]] = newCache()
 
   // Keyed by model and text.
   private val embeddingCache: Option[Cache[(String, String), Array[Float]]] = newCache()
@@ -87,12 +100,14 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
   }
 
   override def analyzeSentiment(text: String): Option[String] = {
-    val prompt =
-      "Classify the text below into one of the following labels: " +
+    if (text.isBlank) {
+      return None
+    }
+    val prompt = AiPrompt.forText(
+      "Classify the text in the user message into one of the following labels: " +
         "[positive, negative, neutral, mixed]\n" +
-        "Output only the label.\n" +
-        "=====\n" +
-        text + "\n"
+        "Output only the label.",
+      text)
     val response = completion(analyzeSentimentModel, prompt)
     // Models may add punctuation or Markdown, e.g. `**Positive**.`
     val label = response.toLowerCase(Locale.ROOT).replaceAll("^[^a-z]+|[^a-z]+$", "")
@@ -109,6 +124,9 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       options: AiFunctionOptions): JsonNode = {
     val labelsJson = AiJson.parseArgument("labels", labels)
     val labelNames = ClassifyTask.labelNames(labelsJson)
+    if (content.isBlank) {
+      return ClassifyTask.parse("[]", labelNames, options)
+    }
     val prompt = ClassifyTask.prompt(content, labelsJson, options)
     structuredCompletion(classifyModel, prompt)(ClassifyTask.parse(_, labelNames, options))
   }
@@ -119,25 +137,33 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
       options: AiFunctionOptions): JsonNode = {
     val schemaJson = AiJson.parseArgument("schema", schema)
     val parsedSchema = ExtractTask.parseSchema(schemaJson)
+    if (content.isBlank) {
+      return ExtractTask.parse("{}", parsedSchema, options)
+    }
     val prompt = ExtractTask.prompt(content, schemaJson, parsedSchema, options)
     structuredCompletion(extractModel, prompt)(ExtractTask.parse(_, parsedSchema, options))
   }
 
   override def fixGrammar(text: String): String = {
-    val prompt =
-      "Fix the grammar in the text below.\n" +
-        "Output only the text.\n" +
-        "=====\n" +
-        text + "\n"
+    if (text.isBlank) {
+      return text
+    }
+    val prompt = AiPrompt.forText(
+      "Fix the grammar of the text in the user message.\n" +
+        "Output only the text.",
+      text)
     completion(fixGrammarModel, prompt)
   }
 
   override def generate(prompt: String): String = {
-    completion(generateModel, prompt)
+    completion(generateModel, AiPrompt(prompt))
   }
 
   override def mask(content: String, classifiers: Seq[String]): String = {
     val names = MaskTask.validateClassifiers(classifiers)
+    if (content.isBlank) {
+      return content
+    }
     try {
       completion(maskModel, MaskTask.prompt(content, names))
     } catch {
@@ -161,32 +187,36 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
     if (maxWords < 0) {
       throw new IllegalArgumentException(s"max_words must be >= 0, got: $maxWords")
     }
+    if (content.isBlank) {
+      return content
+    }
     val limit = if (maxWords > 0) s"Use at most $maxWords words.\n" else ""
-    val prompt =
-      "Summarize the text below.\n" +
+    val prompt = AiPrompt.forText(
+      "Summarize the text in the user message.\n" +
         limit +
-        "Output only the summary.\n" +
-        "=====\n" +
-        content + "\n"
+        "Output only the summary.",
+      content)
     completion(summarizeModel, prompt)
   }
 
   override def translate(text: String, language: String): String = {
+    if (text.isBlank) {
+      return text
+    }
     val languageJson = objectMapper.writeValueAsString(language)
-    val prompt =
-      "Translate the text below to the language specified.\n" +
+    val prompt = AiPrompt.forText(
+      "Translate the text in the user message to the language specified.\n" +
         "The language is encoded as a JSON string.\n" +
         "Output only the translated text.\n" +
-        "Language: " + languageJson + "\n" +
-        "=====\n" +
-        text + "\n"
+        "Language: " + languageJson,
+      text)
     completion(translateModel, prompt)
   }
 
-  private def completion(model: String, prompt: String): String =
+  private def completion(model: String, prompt: AiPrompt): String =
     cached(completionCache, (model, prompt))(generateCompletion(model, prompt))
 
-  private def structuredCompletion[T](model: String, prompt: String)(parse: String => T): T = {
+  private def structuredCompletion[T](model: String, prompt: AiPrompt)(parse: String => T): T = {
     val response = completion(model, prompt)
     try {
       parse(response)
@@ -197,7 +227,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
     }
   }
 
-  private def discardCompletion(model: String, prompt: String, response: String): Unit = {
+  private def discardCompletion(model: String, prompt: AiPrompt, response: String): Unit = {
     // A concurrent retry may have already cached a different response.
     completionCache.foreach(_.asMap().remove((model, prompt), response))
   }
@@ -234,7 +264,7 @@ abstract class AbstractAiClient(protected val config: AiConfig) extends AiClient
     }
   }
 
-  protected def generateCompletion(model: String, prompt: String): String
+  protected def generateCompletion(model: String, prompt: AiPrompt): String
 
   protected def generateEmbedding(model: String, text: String): Array[Float]
 
@@ -449,13 +479,14 @@ class OpenAiClient(config: AiConfig) extends AbstractAiClient(config) {
   private val chatCompletionsUri: URI = buildUri("/chat/completions")
   private val embeddingsUri: URI = buildUri("/embeddings")
 
-  override protected def generateCompletion(model: String, prompt: String): String = {
+  override protected def generateCompletion(model: String, prompt: AiPrompt): String = {
     val bodyNode = objectMapper.createObjectNode()
     bodyNode.put("model", model)
     val messages = bodyNode.putArray("messages")
-    val userMessage = messages.addObject()
-    userMessage.put("role", "user")
-    userMessage.put("content", prompt)
+    prompt.instructions.foreach { instructions =>
+      messages.addObject().put("role", "system").put("content", instructions)
+    }
+    messages.addObject().put("role", "user").put("content", prompt.userMessage)
 
     val root = post(chatCompletionsUri, bodyNode, model)
     val choices = if (root != null) root.path("choices") else null
@@ -545,14 +576,14 @@ class AnthropicClient(config: AiConfig) extends AbstractAiClient(config) {
   override protected def generateEmbedding(model: String, text: String): Array[Float] =
     throw new IllegalArgumentException("Anthropic does not provide an embeddings API")
 
-  override protected def generateCompletion(model: String, prompt: String): String = {
+  override protected def generateCompletion(model: String, prompt: AiPrompt): String = {
     val bodyNode = objectMapper.createObjectNode()
     bodyNode.put("model", model)
     bodyNode.put("max_tokens", config.anthropicMaxTokens)
-    val messages = bodyNode.putArray("messages")
-    val userMessage = messages.addObject()
-    userMessage.put("role", "user")
-    userMessage.put("content", prompt)
+    prompt.instructions.foreach(bodyNode.put("system", _))
+    bodyNode.putArray("messages").addObject()
+      .put("role", "user")
+      .put("content", prompt.userMessage)
     val requestBody = objectMapper.writeValueAsString(bodyNode)
     val headers = Map(
       "X-Api-Key" -> config.resolveApiKey(),

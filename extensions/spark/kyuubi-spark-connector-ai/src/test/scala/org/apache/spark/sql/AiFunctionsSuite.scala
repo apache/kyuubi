@@ -116,6 +116,23 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     def stop(): Unit = server.stop(0)
   }
 
+  /** Returns the instructions, if any, and the user message. */
+  private def promptOf(req: RecordedRequest): String = {
+    val messages = req.json.get("messages").elements().asScala.toSeq
+    val instructions =
+      if (req.path == "/v1/messages") {
+        Option(req.json.get("system")).toSeq
+      } else {
+        messages.init.map { message =>
+          assert(message.get("role").asText() === "system")
+          message.get("content")
+        }
+      }
+    assert(messages.last.get("role").asText() === "user")
+    assert(messages.size === (if (req.path == "/v1/messages") 1 else instructions.size + 1))
+    (instructions :+ messages.last.get("content")).map(_.asText()).mkString("\n")
+  }
+
   private def openAiResponse(content: String): String = {
     val root = mapper.createObjectNode()
     root.put("id", "chatcmpl-test")
@@ -184,7 +201,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       reply: String => String,
       options: Map[String, String] = Map.empty)(f: MockLlmServer => Unit): Unit = {
     withMockServer { req =>
-      val prompt = req.json.get("messages").get(0).get("content").asText()
+      val prompt = promptOf(req)
       MockResponse(200, openAiResponse(reply(prompt)))
     } { server =>
       val baseOptions = Map(
@@ -214,23 +231,21 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       assert(req.headers("authorization") === "Bearer test-openai-key")
       assert(req.json.get("model").asText() === "gpt-4o-mini")
       assert(!req.json.has("seed"))
-      assert(req.json.get("messages").get(0).get("role").asText() === "user")
-
-      val prompt = req.json.get("messages").get(0).get("content").asText()
+      val prompt = promptOf(req)
       val reply =
-        if (prompt.startsWith("Classify the text below into one of the following labels:")) {
+        if (prompt.startsWith(
+            "Classify the text in the user message into one of the following labels:")) {
           assert(
             prompt ===
-              "Classify the text below into one of the following labels: " +
+              "Classify the text in the user message into one of the following labels: " +
               "[positive, negative, neutral, mixed]\n" +
               "Output only the label.\n" +
-              "=====\n" +
-              "I love Kyuubi\n")
+              "I love Kyuubi")
           "Positive"
-        } else if (prompt.startsWith("Classify the text below with")) {
+        } else if (prompt.startsWith("Classify the text in the user message with")) {
           assert(
             prompt ===
-              "Classify the text below with the best matching label " +
+              "Classify the text in the user message with the best matching label " +
               "from the following JSON encoded labels.\n" +
               "Labels: [\"spam\",\"not spam\"]\n" +
               "Output a JSON array of objects " +
@@ -238,13 +253,12 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
               "Output an empty JSON array if none of the labels applies.\n" +
               "Output only the JSON.\n" +
               "Do not output a code block for the JSON.\n" +
-              "=====\n" +
-              "Buy now!\n")
+              "Buy now!")
           """[{"value":"spam"}]"""
         } else if (prompt.startsWith("Extract the fields")) {
           assert(
             prompt ===
-              "Extract the fields of the JSON encoded schema from the text below.\n" +
+              "Extract the fields of the JSON encoded schema from the text in the user message.\n" +
               "Schema: [\"name\",\"age\",\"missing\"]\n" +
               "Output a JSON object in this format, " +
               "with each <type> replaced by a value of the type:\n" +
@@ -252,21 +266,20 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
               "Output null for the value of a field that is not in the text.\n" +
               "Output only the JSON.\n" +
               "Do not output a code block for the JSON.\n" +
-              "=====\n" +
-              "John is 25 years old\n")
+              "John is 25 years old")
           """{"name":"John","age":25,"missing":null}"""
-        } else if (prompt.startsWith("Fix the grammar in the text below.")) {
+        } else if (prompt.startsWith("Fix the grammar of the text in the user message.")) {
           assert(
             prompt ===
-              "Fix the grammar in the text below.\n" +
+              "Fix the grammar of the text in the user message.\n" +
               "Output only the text.\n" +
-              "=====\n" +
-              "I are happy.\n")
+              "I are happy.")
           "I am happy."
         } else if (prompt.startsWith("Mask the values")) {
           assert(
             prompt ===
-              "Mask the values for each of the JSON encoded labels in the text below.\n" +
+              "Mask the values for each of the JSON encoded labels " +
+              "in the text in the user message.\n" +
               "Labels: [\"PHONE_NUMBER\",\"STREET_ADDRESS\"]\n" +
               "Replace each value with its label in square brackets, such as [NAME].\n" +
               "Only if a label has multiple different values, " +
@@ -274,27 +287,25 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
               "such as [NAME_1] and [NAME_2], and use the same number for the same value.\n" +
               "Do not change the rest of the text.\n" +
               "Output only the masked text.\n" +
-              "=====\n" +
-              "Contact 555-1234 at 123 Main St.\n")
+              "Contact 555-1234 at 123 Main St.")
           "Contact [PHONE_NUMBER] at [STREET_ADDRESS]."
-        } else if (prompt.startsWith("Summarize the text below.")) {
+        } else if (prompt.startsWith("Summarize the text in the user message.")) {
           assert(
             prompt ===
-              "Summarize the text below.\n" +
+              "Summarize the text in the user message.\n" +
               "Use at most 50 words.\n" +
               "Output only the summary.\n" +
-              "=====\n" +
-              "Long text\n")
+              "Long text")
           "Text"
-        } else if (prompt.startsWith("Translate the text below to the language specified.")) {
+        } else if (prompt.startsWith(
+            "Translate the text in the user message to the language specified.")) {
           assert(
             prompt ===
-              "Translate the text below to the language specified.\n" +
+              "Translate the text in the user message to the language specified.\n" +
               "The language is encoded as a JSON string.\n" +
               "Output only the translated text.\n" +
               "Language: \"zh-TW\"\n" +
-              "=====\n" +
-              "I like coffee\n")
+              "I like coffee")
           zhTwCoffee
         } else {
           assert(prompt === "Describe Kyuubi")
@@ -346,9 +357,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
       assert(req.headers("anthropic-version") === "2023-06-01")
       assert(req.json.get("model").asText() === "claude-3-5-sonnet-latest")
       assert(req.json.get("max_tokens").asInt() === 4096)
-      assert(req.json.get("messages").get(0).get("role").asText() === "user")
-
-      val prompt = req.json.get("messages").get(0).get("content").asText()
+      val prompt = promptOf(req)
       val reply =
         if (prompt.contains("[positive, negative, neutral, mixed]")) "negative"
         else if (prompt.contains("Labels: [\"urgent\"")) """[{"value":"urgent"}]"""
@@ -390,12 +399,67 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
   }
 
+  test("instructions are sent as the system prompt") {
+    def check(provider: String, baseUrl: MockLlmServer => String, reply: String => String): Unit =
+      withMockServer(_ => MockResponse(200, reply("ok"))) { server =>
+        val opts = Map(
+          "provider" -> provider,
+          "model" -> "m",
+          s"$provider.baseUrl" -> baseUrl(server),
+          s"$provider.apiKey" -> "k")
+        withAiCatalog("llm", opts) {
+          def requestOf(expression: String): (Option[String], String) = {
+            server.clearRequests()
+            checkAnswer(sql(s"SELECT llm.ai.$expression"), Row("ok"))
+            assert(server.requestCount === 1)
+            val json = server.recordedRequests.head.json
+            val messages = json.get("messages").elements().asScala.toSeq
+            val system = messages.filter(_.get("role").asText() == "system").map(_.get("content"))
+            val user = messages.filter(_.get("role").asText() == "user").map(_.get("content"))
+            assert(user.size === 1)
+            ((system ++ Option(json.get("system"))).headOption.map(_.asText()), user.head.asText())
+          }
+
+          assert(requestOf("ai_gen('hi')") === ((None, "hi")))
+          // The same text with other instructions must not be answered from the cache.
+          Seq("es", "fr").foreach { language =>
+            val (system, user) = requestOf(s"ai_translate('hi', '$language')")
+            assert(system.exists(_.endsWith(s"""Language: "$language"""")))
+            assert(user === "hi")
+          }
+        }
+      }
+
+    check("openai", _.openAiBaseUrl, openAiResponse)
+    check("anthropic", _.baseUrl, anthropicResponse)
+  }
+
+  test("blank text is not sent to the provider") {
+    withMockCatalog(_ => fail("Unexpected request")) { server =>
+      Seq("", " \n").foreach { text =>
+        checkAnswer(sql(s"SELECT llm.ai.ai_analyze_sentiment('$text')"), Row(null))
+        checkAnswer(sql(s"SELECT llm.ai.ai_fix_grammar('$text')"), Row(text))
+        checkAnswer(sql(s"SELECT llm.ai.ai_summarize('$text')"), Row(text))
+        checkAnswer(sql(s"SELECT llm.ai.ai_translate('$text', 'es')"), Row(text))
+        checkVariant(
+          s"""llm.ai.ai_classify('$text', '["a", "b"]')""",
+          variantResult("2.1", "[]"))
+        checkVariant(
+          s"""llm.ai.ai_extract('$text', '["a"]', map('enableConfidenceScores', 'true'))""",
+          variantResult("2.1", """{"a":{"value":null,"confidence_score":null}}"""))
+      }
+      checkVariant("llm.ai.ai_mask('')", variantResult("2.0", "null"))
+      checkVariant("llm.ai.ai_mask(' ')", variantResult("2.0", "\" \""))
+      assert(server.requestCount === 0)
+    }
+  }
+
   test("per-function model overrides") {
     withMockServer { req =>
       val model = req.json.get("model").asText()
-      val prompt = req.json.get("messages").get(0).get("content").asText()
+      val prompt = promptOf(req)
       val reply =
-        if (prompt.startsWith("Classify the text below into")) {
+        if (prompt.startsWith("Classify the text in the user message into")) {
           if (model == "sentiment-model") "mixed" else model
         } else if (prompt.startsWith("Classify")) s"""[{"value":"$model"}]"""
         else if (prompt.startsWith("Extract")) s"""{"model":"$model"}"""
@@ -503,7 +567,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
 
   test("type validation and coercion") {
     withMockServer { req =>
-      val prompt = req.json.get("messages").get(0).get("content").asText()
+      val prompt = promptOf(req)
       MockResponse(200, openAiResponse(if (prompt.startsWith("Classify")) "[]" else "ok"))
     } { server =>
       val opts = Map(
@@ -899,7 +963,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     }
 
     withMockServer { req =>
-      val prompt = req.json.get("messages").get(0).get("content").asText()
+      val prompt = promptOf(req)
       if (prompt == "refuse") {
         MockResponse(
           200,
@@ -953,9 +1017,9 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
   test("failed rows are reported in the result of the versioned functions") {
     val statuses = Map("bad" -> 400, "limited" -> 429, "denied" -> 401)
     withMockServer { req =>
-      val prompt = req.json.get("messages").get(0).get("content").asText()
+      val prompt = promptOf(req)
       statuses.collectFirst {
-        case (text, status) if prompt.endsWith(s"$text\n") =>
+        case (text, status) if prompt.endsWith(text) =>
           MockResponse(status, s"""{"error":"$text"}""")
       }.getOrElse(MockResponse(200, openAiResponse("""[{"value":"a"}]""")))
     } { server =>
@@ -1019,7 +1083,7 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
   }
 
   test("ai_analyze_sentiment returns NULL for an unknown sentiment") {
-    withMockCatalog(prompt => if (prompt.endsWith("good\n")) " Positive\n" else "unclear") { _ =>
+    withMockCatalog(prompt => if (prompt.endsWith("good")) " Positive\n" else "unclear") { _ =>
       checkAnswer(sql("SELECT llm.ai.ai_analyze_sentiment('good')"), Row("positive"))
       checkAnswer(sql("SELECT llm.ai.ai_analyze_sentiment('?')"), Row(null))
     }
@@ -1050,20 +1114,20 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
     val all = """[{"value":"a","confidence_score":0.9,"rationale":"r1"},
                 |{"value":"b","confidence_score":1,"rationale":"r2"}]""".stripMargin
     withMockCatalog { prompt =>
-      if (prompt.endsWith("multi\n")) {
+      if (prompt.endsWith("multi")) {
         assert(prompt.contains("with all labels that apply from"))
         assert(prompt.contains("Labels: {\"a\":\"first\",\"b\":\"second\"}\n"))
         assert(prompt.contains("Instructions: \"be \\\"strict\\\"\"\n"))
         assert(prompt.contains("Add the key \"confidence_score\""))
         assert(prompt.contains("Add the key \"rationale\""))
         s"```json\n$all\n```"
-      } else if (prompt.endsWith("two\n")) {
+      } else if (prompt.endsWith("two")) {
         all
-      } else if (prompt.endsWith("unknown\n")) {
+      } else if (prompt.endsWith("unknown")) {
         """[{"value":"c"}]"""
-      } else if (prompt.endsWith("{\"k\":\"v\"}\n")) {
+      } else if (prompt.endsWith("{\"k\":\"v\"}")) {
         """[{"value":"b"}]"""
-      } else if (prompt.endsWith("no rationale\n")) {
+      } else if (prompt.endsWith("no rationale")) {
         """[{"value":"a","rationale":null},{"value":"b"}]"""
       } else {
         "not-json"
@@ -1120,18 +1184,18 @@ class AiFunctionsSuite extends QueryTest with SharedSparkSession {
         |"buyer": {"type": "object", "properties": {"name": {"type": "string"}}},
         |"tags": {"type": "array", "items": {"type": "string"}}}""".stripMargin
     withMockCatalog { prompt =>
-      if (prompt.endsWith("invoice\n")) {
+      if (prompt.endsWith("invoice")) {
         assert(prompt.contains(
           """{"id": <string>, "currency": <enum>, "paid": <boolean>, """ +
             """"items": [{"quantity": <integer>, "price": <number>}, ...], """ +
             """"buyer": {"name": <string>}, "tags": [<string>, ...]}""" + "\n"))
         """{"id":123,"currency":"GBP","paid":true,"extra":1,"tags":["x"],
           |"items":[{"quantity":10.0,"price":50.10},{"quantity":null}]}""".stripMargin
-      } else if (prompt.endsWith("scored\n")) {
+      } else if (prompt.endsWith("scored")) {
         assert(prompt.contains("""{"a": {"value": <string>, "confidence_score": <number>}, """))
         assert(prompt.contains("\"confidence_score\" is a number between 0 and 1"))
         """{"a":{"value":"x","confidence_score":0.5},"b":null}"""
-      } else if (prompt.endsWith("bare\n")) {
+      } else if (prompt.endsWith("bare")) {
         """{"a":"x"}"""
       } else {
         """{"n":"ten"}"""
