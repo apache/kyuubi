@@ -64,8 +64,15 @@ class KyuubiOperationPerConnectionSuite extends WithKyuubiServer with HiveJDBCTe
       eventually(timeout(60.seconds), interval(500.milliseconds)) {
         val getOpStatusReq = new TGetOperationStatusReq(executeStmtResp.getOperationHandle)
         val getOpStatusResp = client.GetOperationStatus(getOpStatusReq)
-        assert(getOpStatusResp.getStatus.getStatusCode === TStatusCode.SUCCESS_STATUS)
-        assert(getOpStatusResp.getOperationState === TOperationState.ERROR_STATE)
+        if (getOpStatusResp.getStatus.getStatusCode == TStatusCode.SUCCESS_STATUS) {
+          assert(getOpStatusResp.getOperationState === TOperationState.ERROR_STATE)
+        } else {
+          // KYUUBI #7880: the session is closed once a request fails on the broken engine
+          // connection, and the operation is removed before a polling client can observe its
+          // ERROR_STATE. Accept either outcome, as long as the client does not hang.
+          assert(getOpStatusResp.getStatus.getStatusCode === TStatusCode.ERROR_STATUS)
+          assert(getOpStatusResp.getStatus.getErrorMessage.startsWith("Invalid OperationHandle"))
+        }
       }
     }
   }
