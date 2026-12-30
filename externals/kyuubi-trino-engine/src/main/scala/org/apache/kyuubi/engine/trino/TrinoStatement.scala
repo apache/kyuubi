@@ -54,6 +54,7 @@ class TrinoStatement(
 
   private lazy val trino = StatementClientFactory
     .newStatementClient(trinoContext.httpClient, trinoContext.clientSession.get, sql)
+  private var updateTypeSeen = false
 
   private lazy val dataProcessingPoolSize = kyuubiConf.get(DATA_PROCESSING_POOL_SIZE)
   private lazy val showProcess = kyuubiConf.get(ENGINE_TRINO_SHOW_PROGRESS)
@@ -72,6 +73,14 @@ class TrinoStatement(
 
   def getCurrentDatabase: String = trinoContext.clientSession.get.getSchema
 
+  private[trino] def isUpdate: Boolean =
+    updateTypeSeen || (trino.isRunning && trino.currentStatusInfo().getUpdateType != null)
+
+  private def advance(): Unit = {
+    updateTypeSeen = isUpdate
+    trino.advance()
+  }
+
   def getColumns: List[Column] = {
     while (trino.isRunning) {
       val results = trino.currentStatusInfo()
@@ -83,7 +92,7 @@ class TrinoStatement(
         }
         return columns.asScala.toList
       }
-      trino.advance()
+      advance()
     }
     Verify.verify(trino.isFinished())
     val finalStatus = trino.finalStatusInfo()
@@ -101,7 +110,7 @@ class TrinoStatement(
       def getData(): (Boolean, List[List[Any]]) = {
         if (trino.isRunning) {
           val data = trino.currentData().getData()
-          trino.advance()
+          advance()
           if (data != null) {
             (true, data.asScala.toList.map(_.asScala.toList))
           } else {
