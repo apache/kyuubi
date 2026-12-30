@@ -32,6 +32,7 @@ import org.apache.spark.sql.execution.{CollectLimitExec, CommandResultExec, Hive
 import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.execution.arrow.KyuubiArrowConverters
 import org.apache.spark.sql.execution.metric.{SQLMetric, SQLMetrics}
+import org.apache.spark.sql.Column
 import org.apache.spark.sql.functions._
 import org.apache.spark.sql.types._
 
@@ -155,13 +156,17 @@ object SparkDatasetHelper extends Logging {
       }
     })
 
+    // a top-level NULL must stay NULL rather than be rendered as the text "null"
+    def toHiveStringCol(sf: StructField, value: Column): Column =
+      when(quotedCol(sf.name).isNotNull, toHiveStringUDF(value, lit(sf.toDDL))).as(sf.name)
+
     val cols = df.schema.map {
       case sf @ StructField(name, _: StructType, _, _) =>
-        toHiveStringUDF(quotedCol(name), lit(sf.toDDL)).as(name)
+        toHiveStringCol(sf, quotedCol(name))
       case sf @ StructField(name, _: MapType | _: ArrayType, _, _) =>
-        toHiveStringUDF(struct(quotedCol(name)), lit(sf.toDDL)).as(name)
+        toHiveStringCol(sf, struct(quotedCol(name)))
       case sf @ StructField(name, _: TimestampType, _, _) if timestampAsString =>
-        toHiveStringUDF(struct(quotedCol(name)), lit(sf.toDDL)).as(name)
+        toHiveStringCol(sf, struct(quotedCol(name)))
       case StructField(name, _, _, _) => quotedCol(name)
     }
     df.select(cols: _*)
