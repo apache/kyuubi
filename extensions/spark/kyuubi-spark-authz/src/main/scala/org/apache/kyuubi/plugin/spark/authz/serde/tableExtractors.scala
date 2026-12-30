@@ -242,7 +242,7 @@ class DataSourceV2RelationTableExtractor extends TableExtractor {
         None
       // A relation from a TableProvider without SupportsCatalogOptions, e.g.
       // spark.read.format("mongodb"), carries neither catalog nor identifier,
-      // and its table.name() is connector-defined — usually not a resolvable
+      // and its table.name() is connector-defined, usually not a resolvable
       // identifier, so the extracted resource can never match a Ranger policy.
       // Skipping is opt-in because credentials for the external system may be
       // ambient to the shared Spark principal rather than supplied per query.

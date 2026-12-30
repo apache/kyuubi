@@ -22,9 +22,7 @@ import java.text.SimpleDateFormat
 
 import scala.util.Try
 
-import org.apache.iceberg.{BaseTable, MetadataTableType}
-import org.apache.iceberg.spark.SparkTableUtil
-import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.{DataFrame, Row, SparkSession}
 import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation
 
 import org.apache.kyuubi.Utils
@@ -35,6 +33,7 @@ import org.apache.kyuubi.plugin.spark.authz.RangerTestUsers._
 import org.apache.kyuubi.plugin.spark.authz.serde.DataSourceV2RelationTableExtractor
 import org.apache.kyuubi.tags.IcebergTest
 import org.apache.kyuubi.util.AssertionUtils._
+import org.apache.kyuubi.util.reflect.{DynClasses, DynConstructors}
 import org.apache.kyuubi.util.reflect.ReflectUtils._
 
 /**
@@ -408,15 +407,27 @@ class IcebergCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite 
   test("skip only the Iceberg metadata tables without catalog and identifier") {
     def relationOf(df: DataFrame): DataSourceV2Relation =
       df.queryExecution.analyzed.collectFirst { case r: DataSourceV2Relation => r }.get
+    def icebergClass(name: String): Class[_] =
+      DynClasses.builder().impl(s"org.apache.iceberg.$name").buildChecked()
 
     val extractor = new DataSourceV2RelationTableExtractor
     val dataRelation = doAs(admin, relationOf(sql(s"SELECT * FROM $catalogV2.$namespace1.$table1")))
-    val operations = invokeAs[BaseTable](dataRelation.table, "table").operations()
-    // the same relation as the ones Iceberg creates while running a command
-    val metadataRelation = relationOf(SparkTableUtil.loadMetadataTable(
-      spark,
-      new BaseTable(operations, "some_db.some_table"),
-      MetadataTableType.ALL_MANIFESTS))
+    // The same relation as the ones Iceberg creates while running a command. Use reflection,
+    // because recent Iceberg classes need Java 17 and this suite is also loaded on Java 11.
+    val operations = invokeAs[AnyRef](invokeAs[AnyRef](dataRelation.table, "table"), "operations")
+    val icebergTable = DynConstructors.builder()
+      .impl(icebergClass("BaseTable"), icebergClass("TableOperations"), classOf[String])
+      .buildChecked[AnyRef]()
+      .newInstance(operations, "some_db.some_table")
+    val metadataTableTypeClass = icebergClass("MetadataTableType")
+    val allManifests =
+      invokeAs[AnyRef](metadataTableTypeClass, "valueOf", (classOf[String], "ALL_MANIFESTS"))
+    val metadataRelation = relationOf(invokeAs[DataFrame](
+      "org.apache.iceberg.spark.SparkTableUtil",
+      "loadMetadataTable",
+      (classOf[SparkSession], spark),
+      (icebergClass("Table"), icebergTable),
+      (metadataTableTypeClass, allManifests)))
     assert(metadataRelation.catalog.isEmpty && metadataRelation.identifier.isEmpty)
     assert(extractor(spark, metadataRelation).isEmpty)
 
