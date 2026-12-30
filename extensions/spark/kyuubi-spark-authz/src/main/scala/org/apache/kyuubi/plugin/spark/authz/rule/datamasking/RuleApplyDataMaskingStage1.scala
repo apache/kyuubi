@@ -82,8 +82,11 @@ case class RuleApplyDataMaskingStage1(spark: SparkSession) extends RuleHelper {
           val maskerExprs = if (planWithNewChildren.children.forall(_.resolved)) {
             val visibleExprIds =
               planWithNewChildren.children.flatMap(_.output).map(_.exprId).toSet
+            // KYUUBI #7994: an exprId the children still expose is not missing. In a self join it
+            // belongs to the other side, so replacing it would point both sides to one column.
             maskerExprsPerMarker.flatMap(_.filter {
-              case (_, masker) => visibleExprIds.contains(masker.exprId)
+              case (originId, masker) =>
+                visibleExprIds.contains(masker.exprId) && !visibleExprIds.contains(originId)
             }).toMap
           } else {
             maskerExprsPerMarker.flatten.toMap

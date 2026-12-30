@@ -200,6 +200,23 @@ trait DataMaskingTestBase extends KyuubiFunSuite with SparkSessionProvider {
     checkAnswer(bob, s, Seq(Row(md5Hex("1"), md5Hex("1"))))
   }
 
+  test("self join on an unmasked column of a masked table") {
+    // NOTICE: `bob` has a row filter `key < 20`
+    checkAnswer(
+      bob,
+      "SELECT a.key, b.key FROM default.src a" +
+        " JOIN default.src b ON a.key = b.key ORDER BY a.key",
+      Seq(Row(1, 1), Row(10, 10), Row(11, 11)))
+    checkAnswer(
+      bob,
+      "SELECT a.key, a.value1, b.key, b.value1 FROM default.src a" +
+        " JOIN default.src b ON a.key < b.key ORDER BY a.key, b.key",
+      Seq(
+        Row(1, md5Hex("1"), 10, md5Hex("4")),
+        Row(1, md5Hex("1"), 11, md5Hex("5")),
+        Row(10, md5Hex("4"), 11, md5Hex("5"))))
+  }
+
   test("self join on a masked table and filter the masked column with original value") {
     val s = "SELECT a.value1, b.value1 FROM default.src a" +
       " join default.src b on a.value1=b.value1" +
