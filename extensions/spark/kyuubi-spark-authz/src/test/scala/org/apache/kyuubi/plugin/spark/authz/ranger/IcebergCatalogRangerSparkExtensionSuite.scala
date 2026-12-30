@@ -16,20 +16,26 @@
  */
 package org.apache.kyuubi.plugin.spark.authz.ranger
 
+import java.nio.file.{Files, Paths}
 import java.sql.Timestamp
 import java.text.SimpleDateFormat
 
 import scala.util.Try
 
-import org.apache.spark.sql.Row
+import org.apache.iceberg.{BaseTable, MetadataTableType}
+import org.apache.iceberg.spark.SparkTableUtil
+import org.apache.spark.sql.{DataFrame, Row}
+import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Relation
 
 import org.apache.kyuubi.Utils
 // scalastyle:off
 import org.apache.kyuubi.plugin.spark.authz.AccessControlException
 import org.apache.kyuubi.plugin.spark.authz.RangerTestNamespace._
 import org.apache.kyuubi.plugin.spark.authz.RangerTestUsers._
+import org.apache.kyuubi.plugin.spark.authz.serde.DataSourceV2RelationTableExtractor
 import org.apache.kyuubi.tags.IcebergTest
 import org.apache.kyuubi.util.AssertionUtils._
+import org.apache.kyuubi.util.reflect.ReflectUtils._
 
 /**
  * Tests for RangerSparkExtensionSuite
@@ -360,6 +366,63 @@ class IcebergCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite 
         s"does not have [alter] privilege on [$namespace1/$tableName]")
       doAs(admin, sql(callSetCurrentSnapshot))
     }
+  }
+
+  test("CALL expire_snapshots") {
+    val tableName = "table_expire_snapshots"
+    val table = s"$catalogV2.$namespace1.$tableName"
+    withCleanTmpResources(Seq((table, "table"))) {
+      prepareExampleIcebergTable(table, 2)
+      val callExpireSnapshots = s"CALL $catalogV2.system.expire_snapshots " +
+        s"(table => '$table', older_than => TIMESTAMP '2099-01-01 00:00:00', retain_last => 1)"
+
+      interceptEndsWith[AccessControlException](doAs(someone, sql(callExpireSnapshots)))(
+        s"does not have [alter] privilege on [$namespace1/$tableName]")
+      assert(doAs(admin, sql(s"SELECT * FROM $table.snapshots").count()) === 2)
+
+      val result = doAs(bob, sql(callExpireSnapshots).collect())
+      assert(result.head.getAs[Long]("deleted_manifest_lists_count") === 1)
+      assert(doAs(admin, sql(s"SELECT * FROM $table.snapshots").count()) === 1)
+    }
+  }
+
+  test("DROP TABLE PURGE for Iceberg") {
+    val tableName = "table_drop_purge"
+    val table = s"$catalogV2.$namespace1.$tableName"
+    withCleanTmpResources(Seq((table, "table"))) {
+      prepareExampleIcebergTable(table, 2)
+      val dataFiles = doAs(admin, sql(s"SELECT file_path FROM $table.files").collect())
+        .map(row => Paths.get(row.getString(0)))
+      assert(dataFiles.length === 2)
+
+      val dropTablePurge = s"DROP TABLE $table PURGE"
+      interceptEndsWith[AccessControlException](doAs(someone, sql(dropTablePurge)))(
+        s"does not have [drop] privilege on [$namespace1/$tableName]")
+      assert(dataFiles.forall(Files.exists(_)))
+
+      doAs(bob, sql(dropTablePurge))
+      assert(dataFiles.forall(Files.notExists(_)))
+    }
+  }
+
+  test("skip only the Iceberg metadata tables without catalog and identifier") {
+    def relationOf(df: DataFrame): DataSourceV2Relation =
+      df.queryExecution.analyzed.collectFirst { case r: DataSourceV2Relation => r }.get
+
+    val extractor = new DataSourceV2RelationTableExtractor
+    val dataRelation = doAs(admin, relationOf(sql(s"SELECT * FROM $catalogV2.$namespace1.$table1")))
+    val operations = invokeAs[BaseTable](dataRelation.table, "table").operations()
+    // the same relation as the ones Iceberg creates while running a command
+    val metadataRelation = relationOf(SparkTableUtil.loadMetadataTable(
+      spark,
+      new BaseTable(operations, "some_db.some_table"),
+      MetadataTableType.ALL_MANIFESTS))
+    assert(metadataRelation.catalog.isEmpty && metadataRelation.identifier.isEmpty)
+    assert(extractor(spark, metadataRelation).isEmpty)
+
+    assert(extractor(spark, metadataRelation.copy(catalog = dataRelation.catalog)).nonEmpty)
+    assert(extractor(spark, metadataRelation.copy(identifier = dataRelation.identifier)).nonEmpty)
+    assert(extractor(spark, dataRelation.copy(catalog = None, identifier = None)).nonEmpty)
   }
 
   test("ALTER TABLE ADD PARTITION FIELD for Iceberg") {

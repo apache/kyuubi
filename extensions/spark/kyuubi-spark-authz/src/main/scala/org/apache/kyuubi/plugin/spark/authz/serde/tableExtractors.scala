@@ -21,6 +21,7 @@ import java.util.{LinkedHashMap, Map => JMap}
 
 import scala.collection.JavaConverters._
 
+import org.apache.commons.lang3.ClassUtils
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.{InternalRow, TableIdentifier}
 import org.apache.spark.sql.catalyst.catalog.CatalogTable
@@ -229,6 +230,16 @@ class DataSourceV2RelationTableExtractor extends TableExtractor {
   override def apply(spark: SparkSession, v1: AnyRef): Option[Table] = {
     val plan = v1.asInstanceOf[LogicalPlan]
     plan.find(_.getClass.getSimpleName == "DataSourceV2Relation").get match {
+      // While running a command such as expire_snapshots or DROP TABLE ... PURGE, Iceberg
+      // reads the metadata tables of the target table through relations it creates itself,
+      // with neither catalog nor identifier. The privileges of the command are checked on
+      // the command, and table.name() here may be derived from a metadata file location
+      // instead of naming a table. A metadata table that a user queries by name carries a
+      // catalog and an identifier, so it does not match.
+      case v2Relation: DataSourceV2Relation
+          if v2Relation.identifier.isEmpty && v2Relation.catalog.isEmpty &&
+            isIcebergMetadataTable(v2Relation.table) =>
+        None
       // A relation from a TableProvider without SupportsCatalogOptions, e.g.
       // spark.read.format("mongodb"), carries neither catalog nor identifier,
       // and its table.name() is connector-defined — usually not a resolvable
@@ -260,6 +271,20 @@ class DataSourceV2RelationTableExtractor extends TableExtractor {
       case _ => None
     }
   }
+
+  /**
+   * Whether the v2 table is an Iceberg SparkTable that wraps a metadata table, e.g. entries
+   * or all_manifests, rather than the data of a table.
+   */
+  private def isIcebergMetadataTable(v2Table: V2Table): Boolean =
+    try {
+      val wrappedTable = invokeAs[AnyRef](v2Table, "table")
+      ClassUtils.getAllSuperclasses(wrappedTable.getClass).asScala
+        .exists(_.getName == "org.apache.iceberg.BaseMetadataTable")
+    } catch {
+      // the v2 table of another connector does not have to wrap a table
+      case _: RuntimeException => false
+    }
 }
 
 /**
