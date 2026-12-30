@@ -34,6 +34,7 @@ object RangerTestUsers {
   val tableOwnerUser = "user_table_owner"
   val urlDenyUser = "user_url_deny"
   val urlExactPathUser = "user_url_exact_path"
+  val maskedColumnUser = "user_masked_column"
 
   // non-authorized users
   val invisibleUser = "i_am_invisible"

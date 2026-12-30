@@ -112,6 +112,8 @@ class PolicyJsonFileGenerator extends KyuubiFunSuite {
       policyAccessForTable2AccessOnly,
       policyAccessForPaimonNsTable1SelectOnly,
       policyAccessForDefaultDbUDF,
+      policyAccessForMaskedColumnUser,
+      policyAccessForMaskedColumnUserCtasTarget,
       // row filter
       policyFilterForSrcTableKeyLessThan20,
       policyFilterForPermViewKeyLessThan20,
@@ -122,7 +124,8 @@ class PolicyJsonFileGenerator extends KyuubiFunSuite {
       policyMaskShowFirst4ForValue3,
       policyMaskDateShowYearForValue4,
       policyMaskShowFirst4ForValue5,
-      policyMaskForPermViewMaskedValue2)
+      policyMaskForPermViewMaskedValue2,
+      policyMaskNullForMaskedColumnUser)
       // fill the id and guid with auto-increased index
       .zipWithIndex
       .map {
@@ -394,6 +397,40 @@ class PolicyJsonFileGenerator extends KyuubiFunSuite {
         users = List(permViewUser),
         accesses = allowTypes(select),
         delegateAdmin = true)))
+
+  private val policyMaskNullForMaskedColumnUser = KRangerPolicy(
+    name = "src_value1_null_masked_column_user",
+    policyType = POLICY_TYPE_DATAMASK,
+    resources = Map(
+      databaseRes(defaultDb),
+      srcTableRes,
+      columnRes("value1")),
+    dataMaskPolicyItems = List(
+      KRangerDataMaskPolicyItem(
+        dataMaskInfo = KRangerPolicyItemDataMaskInfo(dataMaskType = "MASK_NULL"),
+        users = List(maskedColumnUser),
+        accesses = allowTypes(select))))
+
+  private val policyAccessForMaskedColumnUser = KRangerPolicy(
+    name = "src_key_value1_masked_column_user",
+    description = "Select grant on key and the masked value1, but not on other columns",
+    resources = Map(
+      databaseRes(defaultDb),
+      srcTableRes,
+      columnRes("key", "value1")),
+    policyItems = List(KRangerPolicyItem(
+      users = List(maskedColumnUser),
+      accesses = allowTypes(select))))
+
+  private val policyAccessForMaskedColumnUserCtasTarget = KRangerPolicy(
+    name = "masked_ctas_target",
+    resources = Map(
+      databaseRes(defaultDb),
+      tableRes("masked_ctas_target"),
+      allColumnRes),
+    policyItems = List(KRangerPolicyItem(
+      users = List(maskedColumnUser),
+      accesses = allowTypes(create, update))))
 
   private val policyAccessForPermViewAccessOnly = KRangerPolicy(
     name = "someone_access_perm_view",
