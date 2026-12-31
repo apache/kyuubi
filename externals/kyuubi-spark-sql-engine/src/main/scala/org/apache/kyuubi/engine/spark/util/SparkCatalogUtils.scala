@@ -113,6 +113,68 @@ object SparkCatalogUtils extends Logging {
     !spark.conf.get(s"spark.sql.catalog.$SESSION_CATALOG", "builtin").equalsIgnoreCase("builtin")
   }
 
+  private def readField(target: AnyRef, name: String, sync: Boolean = false): Option[AnyRef] = {
+    var c: Class[_] = target.getClass
+    while (c != null) {
+      try {
+        val f = c.getDeclaredField(name)
+        f.setAccessible(true)
+        return Option(if (sync) target.synchronized(f.get(target)) else f.get(target))
+      } catch {
+        case _: NoSuchFieldException => c = c.getSuperclass
+      }
+    }
+    None
+  }
+
+  /**
+   * Close [[AutoCloseable]] V2 [[CatalogPlugin]] instances in an isolated [[SparkSession]]'s
+   * `CatalogManager` and clear the map without forcing lazy `sessionState`/`analyzer` init.
+   */
+  def closeCatalogs(spark: SparkSession): Unit = {
+    // TODO: Delegate to CatalogManager.close() once SPARK-54367 lands in Spark 4.2+.
+    val state = readField(spark, "sessionState", sync = true).orNull
+    if (state == null) return
+
+    if (readField(state, "streamingQueryManager", sync = true).exists { sqm =>
+        Try(invokeAs[Array[_]](sqm, "active")).map(a => a != null && a.nonEmpty).getOrElse(true)
+      }) {
+      warn("Skipping closing session catalogs because active streaming queries exist.")
+      return
+    }
+
+    if (readField(state, "analyzer", sync = true).isEmpty) return
+
+    val catalogMgr = invokeAs[AnyRef](state, "catalogManager")
+    val toClose = catalogMgr.synchronized {
+      readField(catalogMgr, "catalogs") match {
+        case Some(catalogs: scala.collection.mutable.Map[_, _]) =>
+          val closeables = catalogs.collect {
+            case (name, c: AutoCloseable) => (String.valueOf(name), c)
+          }.toVector
+          catalogs.clear()
+          closeables
+        case _ => Seq.empty
+      }
+    }
+
+    var interrupted = false
+    toClose.foreach { case (name, catalog) =>
+      try {
+        catalog.close()
+      } catch {
+        case e: InterruptedException =>
+          interrupted = true
+          warn(s"Interrupted while closing catalog '$name'.", e)
+        case e: LinkageError =>
+          warn(s"LinkageError while closing catalog '$name'.", e)
+        case NonFatal(e) =>
+          warn(s"Error closing catalog '$name'.", e)
+      }
+    }
+    if (interrupted) Thread.currentThread().interrupt()
+  }
+
   // ///////////////////////////////////////////////////////////////////////////////////////////////
   //                                           Schema                                            //
   // ///////////////////////////////////////////////////////////////////////////////////////////////
