@@ -40,7 +40,8 @@ jobs:
       - name: Install pnpm
         run: |
           npm install "pnpm@${PNPM_VERSION}" -g
-          echo "PNPM_STORE_PATH=$(pnpm --dir ./kyuubi-server/web-ui store path --silent)" >> "$GITHUB_ENV"
+          PNPM_STORE_PATH=$(pnpm --dir ./kyuubi-server/web-ui store path --silent)
+          echo "PNPM_STORE_PATH=${PNPM_STORE_PATH}" >> "$GITHUB_ENV"
       - name: Cache pnpm store
         uses: actions/cache@v6
         with:
