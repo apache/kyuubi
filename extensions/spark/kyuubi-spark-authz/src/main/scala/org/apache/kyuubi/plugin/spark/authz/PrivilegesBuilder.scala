@@ -305,8 +305,7 @@ object PrivilegesBuilder {
   def build(
       plan: LogicalPlan,
       spark: SparkSession): PrivilegesAndOpType = {
-    // Spark 4.0 wraps eagerly-executed commands (e.g. CALL) in CommandResult; unwrap so the
-    // underlying command is authorized and its privileges are extracted.
+    // Only CALL is unwrapped, other commands were authorized before they were executed.
     val plan0 = unwrapCommandResult(plan)
     val inputObjs = new ArrayBuffer[PrivilegeObject]
     val outputObjs = new ArrayBuffer[PrivilegeObject]
