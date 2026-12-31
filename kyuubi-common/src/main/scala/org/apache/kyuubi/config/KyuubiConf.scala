@@ -1879,6 +1879,7 @@ object KyuubiConf {
       .doc("Session will be closed when client disconnects from kyuubi gateway. " +
         "Set this to false to have session outlive its parent connection.")
       .version("1.8.0")
+      .audience(SERVER)
       .booleanConf
       .createWithDefault(true)
 

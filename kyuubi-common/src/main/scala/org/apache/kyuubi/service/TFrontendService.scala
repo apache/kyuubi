@@ -27,7 +27,7 @@ import org.apache.hadoop.conf.Configuration
 
 import org.apache.kyuubi.{KyuubiSQLException, Logging}
 import org.apache.kyuubi.Utils.stringifyException
-import org.apache.kyuubi.config.KyuubiConf.{FRONTEND_ADVERTISED_HOST, FRONTEND_CONNECTION_URL_USE_HOSTNAME, PROXY_USER, SESSION_CLOSE_ON_DISCONNECT}
+import org.apache.kyuubi.config.KyuubiConf.{FRONTEND_ADVERTISED_HOST, FRONTEND_CONNECTION_URL_USE_HOSTNAME, PROXY_USER}
 import org.apache.kyuubi.config.KyuubiReservedKeys._
 import org.apache.kyuubi.operation.{FetchOrientation, OperationHandle}
 import org.apache.kyuubi.service.authentication.{AuthUtils, KyuubiAuthenticationFactory}
@@ -613,18 +613,13 @@ abstract class TFrontendService(name: String)
 
     override def deleteContext(context: ServerContext, in: TProtocol, out: TProtocol): Unit = {
       val handle = context.getSessionHandle
-      if (handle != null) {
+      if (handle != null && be.sessionManager.getSessionOption(handle).isDefined) {
         info(s"Session [$handle] disconnected without closing properly, close it now")
         try {
-          val needToClose = be.sessionManager.getSession(handle).conf
-            .getOrElse(SESSION_CLOSE_ON_DISCONNECT.key, "true").toBoolean
-          if (needToClose) {
-            be.closeSession(handle)
-          } else {
-            warn(s"Session not actually closed because configuration " +
-              s"${SESSION_CLOSE_ON_DISCONNECT.key} is set to false")
-          }
+          be.closeSession(handle)
         } catch {
+          case e: KyuubiSQLException if e.getMessage == s"Invalid $handle" =>
+            debug(s"Session [$handle] was already closed before disconnect cleanup", e)
           case e: KyuubiSQLException =>
             error("Failed closing session", e)
         }
