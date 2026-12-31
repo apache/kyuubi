@@ -511,7 +511,8 @@ class SparkProcessBuilderSuite extends KerberizedTestHelper with MockitoSugar {
     Seq(
       "spark-3.2.4-bin-hadoop3.2",
       "spark-3.2.4-bin-hadoop2.7",
-      "spark-3.4.1-bin-hadoop3").foreach { SPARK3_HOME_SCALA_212 =>
+      "spark-3.4.1-bin-hadoop3",
+      "spark-3.5.10-bin-hadoop3").foreach { SPARK3_HOME_SCALA_212 =>
       assertMatches(SPARK3_HOME_SCALA_212, SPARK3_HOME_REGEX_SCALA_212)
       assertNotMatches(SPARK3_HOME_SCALA_212, SPARK3_HOME_REGEX_SCALA_213)
       assertNotMatches(SPARK3_HOME_SCALA_212, SPARK4_HOME_REGEX_SCALA_213)
@@ -519,7 +520,8 @@ class SparkProcessBuilderSuite extends KerberizedTestHelper with MockitoSugar {
     Seq(
       "spark-3.2.4-bin-hadoop3.2-scala2.13",
       "spark-3.4.1-bin-hadoop3-scala2.13",
-      "spark-3.5.0-bin-hadoop3-scala2.13").foreach { SPARK3_HOME_SCALA_213 =>
+      "spark-3.5.0-bin-hadoop3-scala2.13",
+      "spark-3.5.10-bin-hadoop3-scala2.13").foreach { SPARK3_HOME_SCALA_213 =>
       assertMatches(SPARK3_HOME_SCALA_213, SPARK3_HOME_REGEX_SCALA_213)
       assertNotMatches(SPARK3_HOME_SCALA_213, SPARK3_HOME_REGEX_SCALA_212)
       assertNotMatches(SPARK3_HOME_SCALA_213, SPARK4_HOME_REGEX_SCALA_213)

@@ -210,7 +210,7 @@ sparkConf:
   #files:
   #  'spark-defaults.conf': |
   #    spark.submit.deployMode=cluster
-  #    spark.kubernetes.container.image=apache/spark:3.5.0
+  #    spark.kubernetes.container.image=apache/spark:3.5.10
   #    spark.kubernetes.authenticate.driver.serviceAccountName=spark
   #    spark.kubernetes.file.upload.path=s3a://kyuubi/spark
   #    # S3 dependencies

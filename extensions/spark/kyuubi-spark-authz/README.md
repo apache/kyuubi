@@ -31,7 +31,7 @@ requests locally. See `docs/security/authorization/spark/install.md` for details
 ## Build
 
 ```shell
-build/mvn clean package -DskipTests -pl :kyuubi-spark-authz_2.12 -am -Dspark.version=3.5.9 -Dranger.version=2.9.0
+build/mvn clean package -DskipTests -pl :kyuubi-spark-authz_2.12 -am -Dspark.version=3.5.10 -Dranger.version=2.9.0
 ```
 
 ### Supported Apache Spark Versions

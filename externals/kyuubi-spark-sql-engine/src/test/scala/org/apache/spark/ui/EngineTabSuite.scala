@@ -20,9 +20,11 @@ package org.apache.spark.ui
 import org.apache.http.client.methods.HttpGet
 import org.apache.http.impl.client.HttpClients
 import org.apache.http.util.EntityUtils
+import org.scalatest.time.SpanSugar._
 
 import org.apache.kyuubi.engine.spark.WithSparkSQLEngine
 import org.apache.kyuubi.operation.HiveJDBCTestHelper
+import org.apache.kyuubi.service.ServiceState
 import org.apache.kyuubi.session.SessionHandle
 
 class EngineTabSuite extends WithSparkSQLEngine with HiveJDBCTestHelper {
@@ -220,6 +222,39 @@ class EngineTabSuite extends WithSparkSQLEngine with HiveJDBCTestHelper {
         assert(resp.contains(testKey))
         assert(resp.contains(testValue))
       }
+    }
+  }
+
+  test("stop and gracefulstop handlers in engine tab") {
+    assert(spark.sparkContext.ui.nonEmpty)
+    val client = HttpClients.custom().disableRedirectHandling().build()
+    try {
+      val stopReq = new HttpGet(spark.sparkContext.uiWebUrl.get + "/kyuubi/stop/")
+      val stopResp = client.execute(stopReq)
+      try {
+        assert(stopResp.getStatusLine.getStatusCode === 302)
+        assert(engine.getServiceState === ServiceState.STOPPED)
+      } finally {
+        stopResp.close()
+      }
+    } finally {
+      client.close()
+    }
+
+    stopSparkEngine()
+    startSparkEngine()
+    val client2 = HttpClients.custom().disableRedirectHandling().build()
+    try {
+      val gracefulStopReq = new HttpGet(spark.sparkContext.uiWebUrl.get + "/kyuubi/gracefulstop/")
+      val gracefulStopResp = client2.execute(gracefulStopReq)
+      try {
+        assert(gracefulStopResp.getStatusLine.getStatusCode === 302)
+        eventually(timeout(10.seconds))(assert(engine.getServiceState === ServiceState.STOPPED))
+      } finally {
+        gracefulStopResp.close()
+      }
+    } finally {
+      client2.close()
     }
   }
 
