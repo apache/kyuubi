@@ -145,9 +145,7 @@ abstract class SessionManager(name: String) extends CompositeService(name) {
       val rootPath = Paths.get(logRoot, sessionHandle.identifier.toString)
       try {
         Utils.deleteDirectoryRecursively(rootPath.toFile)
-        if (Files.notExists(rootPath)) {
-          TempFileCleanupUtils.cancelDeleteOnExit(rootPath)
-        }
+        TempFileCleanupUtils.cancelDeleteOnExit(rootPath)
       } catch {
         case e: IOException =>
           error(s"Failed to delete session operation log directory ${rootPath.toString}", e)
