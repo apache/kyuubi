@@ -35,7 +35,7 @@ import org.apache.kyuubi.config.KyuubiConf
 import org.apache.kyuubi.operation.{FetchOrientation, OperationHandle}
 import org.apache.kyuubi.session.NoopSessionManager
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.{TProtocolVersion, TRowSet}
-import org.apache.kyuubi.util.ThriftUtils
+import org.apache.kyuubi.util.{TempFileCleanupUtils, ThriftUtils}
 
 class OperationLogSuite extends KyuubiFunSuite {
 
@@ -56,9 +56,9 @@ class OperationLogSuite extends KyuubiFunSuite {
     assert(sessionManager.operationLogRoot.isDefined)
     val operationLogRoot = sessionManager.operationLogRoot.get
 
-    OperationLog.createOperationLogRootDirectory(session)
-    assert(Files.exists(Paths.get(operationLogRoot, sHandle.identifier.toString)))
-    assert(Files.isDirectory(Paths.get(operationLogRoot, sHandle.identifier.toString)))
+    val sessionLogDir = OperationLog.createOperationLogRootDirectory(session)
+    assert(Files.isDirectory(sessionLogDir))
+    assert(TempFileCleanupUtils.isRegisteredForDeletionOnExit(sessionLogDir))
 
     val operationLog = OperationLog.createOperationLog(session, oHandle)
     val logFile =
@@ -88,9 +88,10 @@ class OperationLogSuite extends KyuubiFunSuite {
 
     operationLog.close()
     assert(!Files.exists(logFile))
-    assert(Files.exists(Paths.get(operationLogRoot, sHandle.identifier.toString)))
+    assert(Files.exists(sessionLogDir))
     sessionManager.closeSession(sHandle)
-    assert(!Files.exists(Paths.get(operationLogRoot, sHandle.identifier.toString)))
+    assert(!Files.exists(sessionLogDir))
+    assert(!TempFileCleanupUtils.isRegisteredForDeletionOnExit(sessionLogDir))
   }
 
   test("log divert appender") {

@@ -56,6 +56,9 @@ object TempFileCleanupUtils {
     deleteTargets.add(path.toString)
   }
 
+  private[kyuubi] def isRegisteredForDeletionOnExit(path: Path): Boolean =
+    deleteTargets.contains(path.toString)
+
   def cancelDeleteOnExit(path: Path): Unit = {
     require(path != null)
     isCleanupShutdownHookInstalled.get()
