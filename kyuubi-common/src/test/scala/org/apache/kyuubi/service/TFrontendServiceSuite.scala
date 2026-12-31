@@ -588,4 +588,22 @@ class TFrontendServiceSuite extends KyuubiFunSuite {
     assert(conf.size === 1)
     assert(conf("session.check.interval") === "10000")
   }
+
+  test("non-server frontend always closes session on disconnect") {
+    val sessionManager = server.backendService.sessionManager
+    var handle: SessionHandle = null
+    TClientTestUtils.withThriftClient(server.frontendServices.head) { client =>
+      val req = new TOpenSessionReq()
+      req.setUsername(Utils.currentUser)
+      req.setPassword("anonymous")
+      req.setConfiguration(Map(SESSION_CLOSE_ON_DISCONNECT.key -> "false").asJava)
+      val resp = client.OpenSession(req)
+      assert(resp.getStatus.getStatusCode === TStatusCode.SUCCESS_STATUS)
+      handle = SessionHandle(resp.getSessionHandle)
+      assert(sessionManager.getSessionOption(handle).isDefined)
+    }
+    eventually(timeout(Span(3, Seconds)), interval(Span(100, Millis))) {
+      assert(sessionManager.getSessionOption(handle).isEmpty)
+    }
+  }
 }
