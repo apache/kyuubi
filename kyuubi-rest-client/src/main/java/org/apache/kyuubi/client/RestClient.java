@@ -27,6 +27,7 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.http.HttpEntity;
 import org.apache.http.HttpHeaders;
+import org.apache.http.HttpStatus;
 import org.apache.http.NoHttpResponseException;
 import org.apache.http.client.HttpResponseException;
 import org.apache.http.client.ResponseHandler;
@@ -194,7 +195,13 @@ public class RestClient implements IRestClient {
             if (status >= 200 && status < 300) {
               return entityStr;
             } else {
-              throw new HttpResponseException(status, entityStr);
+              HttpResponseException statusException = new HttpResponseException(status, entityStr);
+              if (status == HttpStatus.SC_SERVICE_UNAVAILABLE) {
+                // the server, or a proxy in front of it, is temporarily not able to handle requests
+                throw new RetryableKyuubiRestException(
+                    "Api request failed for " + uri.toString(), statusException);
+              }
+              throw statusException;
             }
           };
 

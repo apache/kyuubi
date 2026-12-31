@@ -22,6 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.apache.http.HttpStatus;
+import org.apache.http.client.HttpResponseException;
 import org.apache.kyuubi.client.api.v1.dto.Batch;
 import org.apache.kyuubi.client.api.v1.dto.BatchRequest;
 import org.apache.kyuubi.client.api.v1.dto.CloseBatchResponse;
@@ -75,6 +77,7 @@ public class BatchRestClientTest {
 
   @AfterEach
   public void tearDown() throws Exception {
+    BatchTestServlet.failNextRequests(0, HttpStatus.SC_OK);
     kerberizedTestHelper.stop();
     serverTestHelper.stop();
     spnegoClient.close();
@@ -110,6 +113,61 @@ public class BatchRestClientTest {
 
           invalidBasicBatchRestApi.getBatchById("fake");
         });
+  }
+
+  @Test
+  public void testRetryOnServiceUnavailable() throws Exception {
+    BatchTestServlet.setAuthSchema(BASIC_AUTH);
+    BatchTestServlet.allowAnonymous(false);
+
+    try (KyuubiRestClient client = singleUrlClient(2)) {
+      BatchRestApi batchRestApi = new BatchRestApi(client);
+
+      BatchTestServlet.failNextRequests(2, HttpStatus.SC_SERVICE_UNAVAILABLE);
+      assertEquals(generateTestBatch().getId(), batchRestApi.getBatchById("71535").getId());
+      assertEquals(3, BatchTestServlet.getRequestCount());
+
+      BatchTestServlet.failNextRequests(2, HttpStatus.SC_SERVICE_UNAVAILABLE);
+      assertEquals(
+          generateTestBatch().getId(),
+          batchRestApi.createBatch(generateTestBatchRequest()).getId());
+      assertEquals(3, BatchTestServlet.getRequestCount());
+    }
+  }
+
+  @Test
+  public void testServiceUnavailableAfterMaxAttempts() throws Exception {
+    assertFailure(HttpStatus.SC_SERVICE_UNAVAILABLE, 3);
+  }
+
+  @Test
+  public void testNoRetryOnInternalServerError() throws Exception {
+    assertFailure(HttpStatus.SC_INTERNAL_SERVER_ERROR, 1);
+  }
+
+  private void assertFailure(int status, int expectedRequests) throws Exception {
+    BatchTestServlet.setAuthSchema(BASIC_AUTH);
+    BatchTestServlet.allowAnonymous(false);
+
+    try (KyuubiRestClient client = singleUrlClient(2)) {
+      BatchRestApi batchRestApi = new BatchRestApi(client);
+      BatchTestServlet.failNextRequests(Integer.MAX_VALUE, status);
+      KyuubiRestException exception =
+          assertThrows(KyuubiRestException.class, () -> batchRestApi.getBatchById("71535"));
+      assertEquals(status, ((HttpResponseException) exception.getCause()).getStatusCode());
+      assertEquals(expectedRequests, BatchTestServlet.getRequestCount());
+    }
+  }
+
+  private KyuubiRestClient singleUrlClient(int maxAttempts) {
+    return KyuubiRestClient.builder("https://localhost:8443")
+        .authHeaderMethod(KyuubiRestClient.AuthHeaderMethod.BASIC)
+        .username(TEST_USERNAME)
+        .password(TEST_PASSWORD)
+        .insecureSsl(true)
+        .maxAttempts(maxAttempts)
+        .attemptWaitTime(100)
+        .build();
   }
 
   @Test
