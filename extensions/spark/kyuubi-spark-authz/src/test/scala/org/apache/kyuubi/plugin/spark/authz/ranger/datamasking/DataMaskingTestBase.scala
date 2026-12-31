@@ -26,9 +26,11 @@ import org.apache.spark.SparkConf
 import org.apache.spark.sql.{Row, SparkSessionExtensions}
 
 import org.apache.kyuubi.KyuubiFunSuite
+import org.apache.kyuubi.plugin.spark.authz.AccessControlException
 import org.apache.kyuubi.plugin.spark.authz.RangerTestUsers._
 import org.apache.kyuubi.plugin.spark.authz.SparkSessionProvider
 import org.apache.kyuubi.plugin.spark.authz.ranger.RangerSparkExtension
+import org.apache.kyuubi.plugin.spark.authz.util.AuthZUtils.isSparkV40OrGreater
 
 /**
  * Base trait for data masking tests, derivative classes shall name themselves following:
@@ -157,6 +159,31 @@ trait DataMaskingTestBase extends KyuubiFunSuite with SparkSessionProvider {
         sql(s"CREATE TABLE default.src2 $format AS SELECT value1 FROM default.src " +
           s"where key = 1"))
       checkAnswer(bob, "SELECT value1 FROM default.src2", Seq(Row(md5Hex("1"))))
+    }
+  }
+
+  test("insert from a masked table without privileges on the columns not read") {
+    val target = "default.masked_insert_target"
+    val insertGranted = s"INSERT INTO $target SELECT key, value1 FROM default.src WHERE key = 1"
+    val insertDenied = s"INSERT INTO $target SELECT key, value2 FROM default.src WHERE key = 1"
+    // SPARK-53444 (4.1.0) runs the statement of EXECUTE IMMEDIATE during analysis
+    val statements: Seq[String => String] =
+      if (isSparkV40OrGreater) Seq(identity, stmt => s"EXECUTE IMMEDIATE '$stmt'")
+      else Seq(identity)
+
+    statements.foreach { toStatement =>
+      withCleanTmpResources(Seq((target, "table"))) {
+        doAs(admin, sql(s"CREATE TABLE $target (key int, value string) $format"))
+
+        val e = intercept[AccessControlException] {
+          doAs(maskedColumnUser, sql(toStatement(insertDenied)).collect())
+        }
+        assert(e.getMessage.contains("does not have [select] privilege on [default/src/value2]"))
+        checkAnswer(admin, s"SELECT * FROM $target", Seq.empty)
+
+        doAs(maskedColumnUser, sql(toStatement(insertGranted)).collect())
+        checkAnswer(admin, s"SELECT * FROM $target", Seq(Row(1, null)))
+      }
     }
   }
 

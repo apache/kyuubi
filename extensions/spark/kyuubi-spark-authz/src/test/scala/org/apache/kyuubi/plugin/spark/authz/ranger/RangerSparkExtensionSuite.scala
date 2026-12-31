@@ -677,6 +677,49 @@ class InMemoryCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite
       }
     }
   }
+
+  test("insert is authorized once, before it is executed") {
+    val source = s"$defaultDb.src"
+    val target = s"$defaultDb.masked_insert_target"
+    withCleanTmpResources(Seq((source, "table"), (target, "table"))) {
+      doAs(admin) {
+        sql(s"CREATE TABLE $source (key int, value1 int, value2 int) USING $format")
+        sql(s"INSERT INTO $source VALUES (1, 10, 100)")
+        sql(s"CREATE TABLE $target (key int, value1 int) USING $format")
+      }
+
+      SparkRangerAdminPlugin.initialize()
+      val props = new Properties
+      SparkRangerAdminPlugin.config.iterator.asScala
+        .filter(e => e.getKey.startsWith("ranger.") || e.getKey.startsWith("xasecure."))
+        .foreach(e => props.put(e.getKey, e.getValue))
+      props.setProperty(
+        "ranger.authorizer.impl.class",
+        classOf[RecordingEmbeddedAuthorizer].getName)
+      try {
+        SparkRangerAdminPlugin.reset()
+        SparkRangerAdminPlugin.initialize(props)
+
+        // admin has no data mask, maskedColumnUser has one on value1
+        Seq(admin, maskedColumnUser).foreach { user =>
+          RecordingEmbeddedAuthorizer.requests.clear()
+          val insert =
+            doAs(user, sql(s"INSERT INTO $target SELECT key, value1 FROM $source"))
+          val targetRequests = RecordingEmbeddedAuthorizer.requests.asScala.toSeq
+            .count(_.getAccess.getResource.getName == s"table:$target".replace('.', '/'))
+          assert(targetRequests === 1)
+
+          // fetching the result of the executed command does not authorize it again
+          RecordingEmbeddedAuthorizer.requests.clear()
+          doAs(user, insert.collect())
+          assert(RecordingEmbeddedAuthorizer.requests.isEmpty)
+        }
+      } finally {
+        SparkRangerAdminPlugin.reset()
+        SparkRangerAdminPlugin.initialize()
+      }
+    }
+  }
 }
 
 class HiveCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {
@@ -1424,8 +1467,7 @@ class HiveCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {
 
   test("LoadDataCommand") {
     // Spark 4.0 rejects `LOAD DATA` for datasource tables, so make the table Hive-native
-    // (STORED AS TEXTFILE); the CommandResult unwrap then lets RuleAuthorization authorize
-    // LoadDataCommand before eager execution.
+    // (STORED AS TEXTFILE); RuleAuthorization authorizes LoadDataCommand before eager execution.
     val db1 = defaultDb
     val table1 = "table1"
     withSingleCallEnabled {
