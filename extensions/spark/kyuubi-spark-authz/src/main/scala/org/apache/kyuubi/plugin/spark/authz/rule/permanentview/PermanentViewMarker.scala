@@ -27,12 +27,11 @@ import org.apache.spark.sql.catalyst.plans.logical.{LeafNode, LogicalPlan, Proje
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
 
+import org.apache.kyuubi.plugin.spark.authz.rule.permanentview.PermanentViewMarker._
 import org.apache.kyuubi.util.reflect.ReflectUtils.getField
 
 case class PermanentViewMarker(child: LogicalPlan, catalogTable: CatalogTable)
   extends LeafNode with MultiInstanceRelation {
-
-  private val PVM_NEW_INSTANCE_TAG = TreeNodeTag[Unit]("__PVM_NEW_INSTANCE_TAG")
 
   override def output: Seq[Attribute] = child.output
 
@@ -62,33 +61,24 @@ case class PermanentViewMarker(child: LogicalPlan, catalogTable: CatalogTable)
     // Subquery markers can reference CTEs outside their child. Normalize them together with
     // the enclosing permanent view, which has its own CTE scope.
     val normalized = plan match {
-      case _: View => PermanentViewMarker.normalizeCTEIds.map(_(plan)).getOrElse(plan)
+      case _: View => normalizeCTEIds.map(_(plan)).getOrElse(plan)
       case _ => plan
     }
     normalized.canonicalized
   }
 
-  private def canonicalizationPlan: LogicalPlan = {
-    // newInstance() wraps the child in a Project, and a new instance of a new instance nests one
-    // inside another, so strip every layer it added rather than only the outermost one.
-    @tailrec
-    def stripNewInstanceProjects(plan: LogicalPlan): LogicalPlan = plan match {
-      case p: Project if p.getTagValue(PVM_NEW_INSTANCE_TAG).isDefined =>
-        stripNewInstanceProjects(p.child)
-      case other => other
-    }
-    // Expose nested views and subqueries only for cache-key comparison. The analyzed plan
-    // must retain its markers for privilege checks.
-    stripNewInstanceProjects(child).transformDownWithSubqueries {
-      case marker: PermanentViewMarker => marker.canonicalizationPlan
-    }
-  }
+  // Expose nested views and subqueries only for cache-key comparison. The analyzed plan
+  // must retain its markers for privilege checks.
+  private def canonicalizationPlan: LogicalPlan =
+    unwrap(child).transformDownWithSubqueries { case plan => unwrap(plan) }
 }
 
 object PermanentViewMarker {
+  private val PVM_NEW_INSTANCE_TAG = TreeNodeTag[Unit]("__PVM_NEW_INSTANCE_TAG")
+
   // SPARK-46741 introduced this rule in Spark 4.1.1. Keep older runtimes loadable and use
   // Spark's own normalization, including recursive CTE handling, wherever it is available.
-  private lazy val normalizeCTEIds: Option[Rule[LogicalPlan]] = {
+  private val normalizeCTEIds: Option[Rule[LogicalPlan]] = {
     try {
       Some(getField[Rule[LogicalPlan]](
         "org.apache.spark.sql.catalyst.normalizer.NormalizeCTEIds$",
@@ -96,5 +86,14 @@ object PermanentViewMarker {
     } catch {
       case _: ClassNotFoundException => None
     }
+  }
+
+  // newInstance() wraps the child in a Project, and a new instance of a new instance nests one
+  // inside another, so strip every layer it added rather than only the outermost one.
+  @tailrec
+  private def unwrap(plan: LogicalPlan): LogicalPlan = plan match {
+    case p: Project if p.getTagValue(PVM_NEW_INSTANCE_TAG).isDefined => unwrap(p.child)
+    case marker: PermanentViewMarker => unwrap(marker.child)
+    case other => other
   }
 }
