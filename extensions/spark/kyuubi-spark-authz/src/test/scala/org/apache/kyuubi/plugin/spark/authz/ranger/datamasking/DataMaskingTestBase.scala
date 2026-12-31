@@ -26,6 +26,7 @@ import org.apache.spark.SparkConf
 import org.apache.spark.sql.{Row, SparkSessionExtensions}
 
 import org.apache.kyuubi.KyuubiFunSuite
+import org.apache.kyuubi.plugin.spark.authz.AccessControlException
 import org.apache.kyuubi.plugin.spark.authz.RangerTestUsers._
 import org.apache.kyuubi.plugin.spark.authz.SparkSessionProvider
 import org.apache.kyuubi.plugin.spark.authz.ranger.RangerSparkExtension
@@ -157,6 +158,27 @@ trait DataMaskingTestBase extends KyuubiFunSuite with SparkSessionProvider {
         sql(s"CREATE TABLE default.src2 $format AS SELECT value1 FROM default.src " +
           s"where key = 1"))
       checkAnswer(bob, "SELECT value1 FROM default.src2", Seq(Row(md5Hex("1"))))
+    }
+  }
+
+  test("CTAS from a masked table without privileges on the columns not read") {
+    val target = "default.masked_ctas_target"
+    def createTableAs(query: String): Unit =
+      doAs(maskedColumnUser, sql(s"CREATE TABLE $target $format AS $query"))
+
+    withCleanTmpResources(Seq((target, "table"))) {
+      Seq(
+        "SELECT key, value2 FROM default.src",
+        "SELECT key, value1 FROM default.src WHERE value2 = 'hello'",
+        "SELECT a.key FROM default.src a JOIN default.src b ON a.value2 = b.value2").foreach {
+        query =>
+          val e = intercept[AccessControlException](createTableAs(query))
+          assert(e.getMessage.contains("does not have [select] privilege on [default/src/value2]"))
+          assert(!doAs(admin, spark.catalog.tableExists(target)))
+      }
+
+      createTableAs("SELECT key, coalesce(value1, -1) AS value FROM default.src WHERE key = 1")
+      checkAnswer(admin, s"SELECT * FROM $target", Seq(Row(1, -1)))
     }
   }
 

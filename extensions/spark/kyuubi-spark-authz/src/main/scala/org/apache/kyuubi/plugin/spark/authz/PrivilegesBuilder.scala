@@ -22,6 +22,7 @@ import scala.collection.mutable.ArrayBuffer
 import org.apache.commons.lang3.StringUtils
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.expressions.{AttributeSet, Expression, NamedExpression}
+import org.apache.spark.sql.catalyst.optimizer.{ColumnPruning, InlineCTE}
 import org.apache.spark.sql.catalyst.plans.logical._
 import org.apache.spark.sql.execution.command.ExplainCommand
 import org.slf4j.LoggerFactory
@@ -29,6 +30,7 @@ import org.slf4j.LoggerFactory
 import org.apache.kyuubi.plugin.spark.authz.OperationType.OperationType
 import org.apache.kyuubi.plugin.spark.authz.PrivilegeObjectActionType._
 import org.apache.kyuubi.plugin.spark.authz.rule.Authorization._
+import org.apache.kyuubi.plugin.spark.authz.rule.RuleEliminateMarker
 import org.apache.kyuubi.plugin.spark.authz.rule.rowfilter._
 import org.apache.kyuubi.plugin.spark.authz.serde._
 import org.apache.kyuubi.plugin.spark.authz.util.AuthZUtils._
@@ -233,7 +235,11 @@ object PrivilegesBuilder {
           }
         }
         spec.queries(plan).foreach { p =>
-          buildQuery(Project(p.output, p), inputObjs, spark = spark)
+          // `buildQuery` relies on the optimizer to have dropped the columns a query does not use.
+          // Commands like CTAS do not expose their query as a child, so it is not optimized yet and
+          // e.g. the projection added for data masking still lists all columns of the table.
+          val query = InlineCTE()(RuleEliminateMarker(Project(p.output, p)))
+          buildQuery(ColumnPruning(query), inputObjs, spark = spark)
         }
         spec.operationType
 

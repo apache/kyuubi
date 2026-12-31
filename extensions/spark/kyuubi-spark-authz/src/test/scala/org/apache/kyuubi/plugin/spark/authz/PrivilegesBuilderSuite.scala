@@ -459,6 +459,36 @@ abstract class PrivilegesBuilderSuite extends KyuubiFunSuite with SparkSessionPr
     assert(accessType === AccessType.CREATE)
   }
 
+  test("query of a command is authorized for the same columns as a plain query") {
+    def readColumns(plan: LogicalPlan): Seq[(String, Set[String])] = {
+      val (inputs, _, _) = PrivilegesBuilder.build(plan, spark)
+      inputs.map(input => (input.objectName.toLowerCase, input.columns.toSet)).toSeq
+    }
+
+    def checkReadColumns(query: String)(expected: (String, Set[String])*): Unit = {
+      val command = sql(s"CREATE OR REPLACE TEMPORARY VIEW ReadColumnsView AS $query")
+      assert(readColumns(command.queryExecution.analyzed) === expected)
+      assert(readColumns(sql(query).queryExecution.optimizedPlan) === expected)
+    }
+
+    val table = reusedTableShort.toLowerCase
+    val partTable = reusedPartTableShort.toLowerCase
+    checkReadColumns(s"SELECT * FROM $reusedPartTable")(partTable -> Set("key", "value", "pid"))
+    checkReadColumns(s"SELECT key FROM (SELECT * FROM $reusedPartTable)")(partTable -> Set("key"))
+    checkReadColumns(s"SELECT key FROM (SELECT * FROM $reusedPartTable) WHERE value = 'a'")(
+      partTable -> Set("key", "value"))
+    checkReadColumns(
+      s"SELECT a.pid, b.key FROM $reusedPartTable a JOIN $reusedTable b ON a.key = b.key")(
+      partTable -> Set("key", "pid"),
+      table -> Set("key"))
+    checkReadColumns(s"WITH t AS (SELECT * FROM $reusedPartTable) SELECT key FROM t")(
+      partTable -> Set("key"))
+    // no column of the table is read
+    checkReadColumns(s"SELECT count(*) AS cnt FROM $reusedPartTable")()
+    checkReadColumns(s"SELECT a.key FROM $reusedPartTable a CROSS JOIN $reusedTable b")(
+      partTable -> Set("key"))
+  }
+
   test("CreateDataSourceTableCommand") {
     val tableName = s"CreateDataSourceTableCommand"
     withTable(tableName) { _ =>
