@@ -70,7 +70,7 @@ case class PermanentViewMarker(child: LogicalPlan, catalogTable: CatalogTable)
   // Expose nested views and subqueries only for cache-key comparison. The analyzed plan
   // must retain its markers for privilege checks.
   private def canonicalizationPlan: LogicalPlan =
-    unwrap(child).transformDownWithSubqueries { case plan => unwrap(plan) }
+    unwrap(this).transformDownWithSubqueries { case plan => unwrap(plan) }
 }
 
 object PermanentViewMarker {
@@ -88,12 +88,18 @@ object PermanentViewMarker {
     }
   }
 
+  @tailrec
+  private def unwrap(plan: LogicalPlan): LogicalPlan = plan match {
+    case marker: PermanentViewMarker => unwrap(stripNewInstanceProjects(marker.child))
+    case other => other
+  }
+
   // newInstance() wraps the child in a Project, and a new instance of a new instance nests one
   // inside another, so strip every layer it added rather than only the outermost one.
   @tailrec
-  private def unwrap(plan: LogicalPlan): LogicalPlan = plan match {
-    case p: Project if p.getTagValue(PVM_NEW_INSTANCE_TAG).isDefined => unwrap(p.child)
-    case marker: PermanentViewMarker => unwrap(marker.child)
+  private def stripNewInstanceProjects(plan: LogicalPlan): LogicalPlan = plan match {
+    case p: Project if p.getTagValue(PVM_NEW_INSTANCE_TAG).isDefined =>
+      stripNewInstanceProjects(p.child)
     case other => other
   }
 }
