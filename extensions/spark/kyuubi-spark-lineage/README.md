@@ -40,3 +40,4 @@ build/mvn clean package -DskipTests -pl :kyuubi-spark-lineage_2.12 -am -Dspark.v
 - [x] 3.5.x (default)
 - [ ] 3.4.x
 - [ ] 3.3.x
+
