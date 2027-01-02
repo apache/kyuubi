@@ -46,10 +46,15 @@ private[authz] object AuthZUtils {
       spark.getConf.getBoolean(s"spark.$KYUUBI_SESSION_USER_SIGN_ENABLED", defaultValue = false)
 
     // kyuubi.session.user is only used by kyuubi
-    val user = spark.getLocalProperty(KYUUBI_SESSION_USER)
+    val kyuubiUser = spark.getLocalProperty(KYUUBI_SESSION_USER)
     if (isSessionUserVerifyEnabled) {
-      verifyKyuubiSessionUser(spark, user)
+      verifyKyuubiSessionUser(spark, kyuubiUser)
     }
+
+    val user =
+      if (kyuubiUser != null) kyuubiUser
+      else Option(spark.getLocalProperty(SPARK_CONNECT_SESSION_USER_KEY))
+        .filter(_.trim.nonEmpty).orNull
 
     if (user != null && user != UserGroupInformation.getCurrentUser.getShortUserName) {
       UserGroupInformation.createRemoteUser(user)
