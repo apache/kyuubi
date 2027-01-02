@@ -449,6 +449,7 @@ public class KyuubiStatement implements SQLStatement, KyuubiLoggable {
    */
   private void reInitState() throws SQLException {
     closeStatementIfNeeded();
+    closeResultSet();
     isCancelled = false;
     isQueryClosed = false;
     isLogBeingGenerated = true;
