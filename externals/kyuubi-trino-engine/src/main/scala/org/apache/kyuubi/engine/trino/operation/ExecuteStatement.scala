@@ -116,10 +116,16 @@ class ExecuteStatement(
       val resultSet = trinoStatement.execute()
       iter =
         if (incrementalCollect) {
+          // The update type may first appear on the page carrying the update count.
           val hasResult = resultSet.hasNext
           debug(s"Increment collect mode hasResult: $hasResult")
-          info("Execute in incremental collect mode")
-          FetchIterator.fromIterator(resultSet)
+          if (hasResult && trinoStatement.isUpdate) {
+            info("Incremental mode: waiting for the final update status from Trino")
+            new ArrayFetchIterator(resultSet.toArray)
+          } else {
+            info("Execute in incremental collect mode")
+            FetchIterator.fromIterator(resultSet)
+          }
         } else {
           info("Execute in full collect mode")
           // trinoStatement.execute return iterator is lazy,
