@@ -431,6 +431,39 @@ class SparkOperationSuite extends WithSparkSQLEngine with HiveMetadataTests with
     }
   }
 
+  for {
+    incremental <- Seq(false, true)
+    (fetchSize, rowsRead) <- Seq((2, 0), (1, 1), (2, 1))
+  } {
+    test(s"JDBC zero fetch size preserves rows (incremental=$incremental, " +
+      s"fetchSize=$fetchSize, rowsRead=$rowsRead)") {
+      val key = KyuubiConf.ENGINE_SPARK_OPERATION_INCREMENTAL_COLLECT.key
+      withSessionConf()(Map(key -> incremental.toString))() {
+        withJdbcStatement() { statement =>
+          val config = statement.executeQuery(s"SET $key")
+          assert(config.next())
+          assert(config.getString(2) === incremental.toString)
+
+          statement.setFetchSize(2)
+          val resultSet = statement.executeQuery("SELECT id FROM range(3) ORDER BY id")
+          if (fetchSize != statement.getFetchSize) {
+            resultSet.setFetchSize(fetchSize)
+          }
+          (0 until 3).foreach { id =>
+            if (id == rowsRead) {
+              resultSet.setFetchSize(0)
+            }
+            assert(resultSet.next(), s"Missing id $id")
+            assert(resultSet.getLong(1) === id.toLong)
+          }
+          assert(!resultSet.next())
+          assert(resultSet.getFetchSize === fetchSize)
+          assert(statement.getFetchSize === 2)
+        }
+      }
+    }
+  }
+
   test("test fetch orientation") {
     val sql = "SELECT id FROM range(2)"
 

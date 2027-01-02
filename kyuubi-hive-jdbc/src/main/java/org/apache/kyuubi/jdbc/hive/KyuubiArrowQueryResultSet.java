@@ -421,7 +421,13 @@ public class KyuubiArrowQueryResultSet extends KyuubiArrowBasedResultSet {
     if (isClosed) {
       throw new KyuubiSQLException("Resultset is closed");
     }
-    fetchSize = rows;
+    if (rows < 0) {
+      throw new KyuubiSQLException("Fetch size must be greater or equal to 0");
+    }
+    // JDBC allows a zero hint. Keep the current size to avoid a zero-row fetch.
+    if (rows > 0) {
+      fetchSize = rows;
+    }
   }
 
   @Override
