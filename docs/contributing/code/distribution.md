@@ -54,3 +54,13 @@ If you are planing to deploy Kyuubi where `spark`/`flink`/`hive` is provided, in
 ```
 
 Then you will get a Kyuubi distribution without spark/flink/hive binary named `apache-kyuubi-{version}-bin.tgz`.
+
+## Reproducible builds
+
+`./build/dist --tgz` creates deterministic archives using `SOURCE_DATE_EPOCH`, which defaults to the time of
+the checked-out commit. The Maven build uses the same value for `project.build.outputTimestamp`. GNU tar
+(`tar` on Linux or `gtar` on macOS) and `gzip` are required to create the archive.
+
+Release builds should use the same JDK, Maven, Node.js and pnpm versions, and the same archive toolchain, so
+that an independent rebuild produces identical bytes. See [Reproducible Builds](reproducible_builds.md) for the
+verification procedure.
