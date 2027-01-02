@@ -28,11 +28,13 @@ import org.apache.spark.internal.Logging
 import org.apache.spark.internal.io.FileCommitProtocol
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.catalog._
+import org.apache.spark.sql.catalyst.catalog.CatalogTypes.TablePartitionSpec
 import org.apache.spark.sql.catalyst.util.CaseInsensitiveMap
 import org.apache.spark.sql.connector.write.{BatchWrite, DataWriterFactory, PhysicalWriteInfo, WriterCommitMessage}
-import org.apache.spark.sql.execution.datasources.{WriteJobDescription, WriteTaskResult}
+import org.apache.spark.sql.execution.datasources.{PartitioningUtils, WriteJobDescription, WriteTaskResult}
 import org.apache.spark.sql.execution.datasources.v2.FileBatchWrite
 import org.apache.spark.sql.hive.kyuubi.connector.HiveBridgeHelper.toSQLValue
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.StringType
 
 import org.apache.kyuubi.spark.connector.hive.{HiveConnectorUtils, HiveTableCatalog, KyuubiHiveConnectorException}
@@ -48,7 +50,8 @@ class HiveBatchWrite(
     fileBatchWrite: FileBatchWrite,
     externalCatalog: ExternalCatalog,
     description: WriteJobDescription,
-    committer: FileCommitProtocol) extends BatchWrite with Logging {
+    committer: FileCommitProtocol,
+    overwriteSpec: Option[TablePartitionSpec]) extends BatchWrite with Logging {
 
   override def createBatchWriterFactory(info: PhysicalWriteInfo): DataWriterFactory = {
     FileWriterFactory(description, committer)
@@ -126,6 +129,8 @@ class HiveBatchWrite(
       return
     }
 
+    overwriteSpec.foreach(validateOverwrite(writtenParts, _))
+
     if (overwrite && table.tableType == CatalogTableType.EXTERNAL) {
       val numWrittenParts = writtenParts.size
       val maxDynamicPartitionsKey = HiveConf.ConfVars.DYNAMICPARTITIONMAXPARTS.varname
@@ -194,5 +199,44 @@ class HiveBatchWrite(
       partitionSpec,
       overwrite,
       numDynamicPartitions)
+  }
+
+  // Hive loads only the partitions present in the staged output. Check both directions before
+  // removing external partition directories or loading any data into the target table.
+  private def validateOverwrite(writtenParts: Set[String], spec: TablePartitionSpec): Unit = {
+    def parse(path: String): TablePartitionSpec = {
+      PartitioningUtils.parsePathFragment(path).map { case (key, value) =>
+        key.toLowerCase(Locale.ROOT) -> value
+      }
+    }
+    val written = writtenParts.map(parse)
+    def matches(part: TablePartitionSpec): Boolean =
+      spec.forall { case (key, value) => part.get(key).contains(value) }
+
+    if (!written.forall(matches)) {
+      throw KyuubiHiveConnectorException("Written partition is outside the overwrite filter.")
+    }
+    // Hive stores empty strings and nulls in the same partition. They cannot be
+    // distinguished by Hive Load, even for a fully specified partition.
+    val targetsDefault = spec.values.exists(_ == ExternalCatalogUtils.DEFAULT_PARTITION_NAME)
+    if (!targetsDefault && spec.size == table.partitionColumnNames.size && written.nonEmpty) return
+
+    val existing = externalCatalog.listPartitionNames(
+      table.database,
+      table.identifier.table,
+      Some(spec).filter(_.nonEmpty))
+    if (targetsDefault && existing.nonEmpty) {
+      throw KyuubiHiveConnectorException("Cannot safely overwrite the Hive default partition.")
+    }
+    if (existing.exists(name => !written.contains(parse(name)))) {
+      val hint = if (written.isEmpty) {
+        ""
+      } else {
+        " To replace only the partitions in the input, use overwritePartitions() " +
+          s"or run INSERT OVERWRITE with ${SQLConf.PARTITION_OVERWRITE_MODE.key}=dynamic."
+      }
+      throw KyuubiHiveConnectorException(
+        s"Hive cannot overwrite matching partitions missing from the input.$hint")
+    }
   }
 }

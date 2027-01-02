@@ -127,6 +127,23 @@ Taking `DROP NAMESPACE` as an example,
 DROP NAMESPACE hive_catalog.ns;
 ```
 
+### Migrating partition overwrites
+
+Earlier KSHC versions replaced only the partitions present in the input even when Spark
+requested a static overwrite. KSHC now rejects a static overwrite if the input omits an
+existing partition matched by the overwrite condition. For example, on a table partitioned by
+`(year, month)`, writing only January with `PARTITION (year='2022', month)` fails if February
+2022 also exists. Without a `PARTITION` clause, the condition matches the entire table.
+
+To keep partitions absent from the input, run `INSERT OVERWRITE` with
+`spark.sql.sources.partitionOverwriteMode=dynamic` in the session performing the write.
+This setting affects subsequent `INSERT OVERWRITE` statements in that session. For DataFrame
+writes, use `writeTo(table).overwritePartitions()`.
+
+Dynamic overwrite replaces each incoming partition in full. Hive maps empty strings, nulls
+and the literal `__HIVE_DEFAULT_PARTITION__` to the same partition. Use dynamic overwrite
+only if replacing all rows in each of those target partitions is intended.
+
 ## Features
 
 Since v1.11.0, KSHC uses the data source Parquet/ORC reader to process Parquet and ORC tables

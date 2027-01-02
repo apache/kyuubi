@@ -18,6 +18,7 @@
 package org.apache.kyuubi.spark.connector.hive
 
 import org.apache.spark.sql.{AnalysisException, Row, SparkSession}
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{DataTypes, StructField, StructType}
 
 class HiveQuerySuite extends KyuubiHiveTest {
@@ -98,6 +99,107 @@ class HiveQuerySuite extends KyuubiHiveTest {
              |""".stripMargin).collect()
 
         checkQueryResult(s"select * from $table", spark, Array(Row.apply("yi", "2022-08-08")))
+      }
+    }
+  }
+
+  test("[KYUUBI #7942] reject row filters before overwriting a Hive table") {
+    withSparkSession() { spark =>
+      import org.apache.spark.SparkException
+      import org.apache.spark.sql.functions.{col, lit}
+
+      val table = "hive.default.overwrite_by_filter"
+      withTempNonPartitionedTable(spark, table) {
+        spark.sql(s"INSERT INTO $table VALUES ('1', 'old'), ('2', 'keep'), ('3', 'keep')")
+        val replacement = spark.sql("SELECT '1' AS id, 'new' AS date")
+        for (input <- Seq(replacement, replacement.limit(0))) {
+          val error = intercept[SparkException] {
+            input.writeTo(table).overwrite(col("id") === "1")
+          }
+          assert(error.getMessage.contains("does not support overwrite by expression"))
+          checkAnswer(
+            spark.table(table),
+            Seq(Row("1", "old"), Row("2", "keep"), Row("3", "keep")))
+        }
+
+        replacement.writeTo(table).overwrite(lit(true))
+        checkAnswer(spark.table(table), Seq(Row("1", "new")))
+        replacement.limit(0).writeTo(table).overwrite(lit(true))
+        assert(spark.table(table).collect().isEmpty)
+      }
+    }
+  }
+
+  test("[KYUUBI #7942] distinguish overwrite by partition filter from dynamic overwrite") {
+    withSparkSession() { spark =>
+      import org.apache.spark.sql.functions.{col, lit}
+
+      val table = "hive.default.overwrite_by_partition"
+      withTempPartitionedTable(spark, table) {
+        spark.sql(s"INSERT INTO $table VALUES ('old', '2022', '01'), ('keep', '2022', '02')")
+        val replacement = spark.sql("SELECT 'new' AS id, '2022' AS year, '01' AS month")
+        intercept[KyuubiHiveConnectorException] {
+          spark.sql(s"INSERT OVERWRITE $table PARTITION(year='2022', month='01') " +
+            "SELECT 'new' WHERE false")
+        }
+        intercept[KyuubiHiveConnectorException] {
+          spark.sql(s"INSERT OVERWRITE $table PARTITION(year='2022') VALUES ('new', '01')")
+        }
+        intercept[KyuubiHiveConnectorException] {
+          replacement.writeTo(table).overwrite(col("month") <=> "02")
+        }
+        intercept[KyuubiHiveConnectorException] {
+          replacement.writeTo(table).overwrite(lit(true))
+        }
+        checkAnswer(spark.table(table), Seq(Row("old", "2022", "01"), Row("keep", "2022", "02")))
+
+        replacement.writeTo(table).overwritePartitions()
+        replacement.limit(0).writeTo(table).overwritePartitions()
+        checkAnswer(spark.table(table), Seq(Row("new", "2022", "01"), Row("keep", "2022", "02")))
+      }
+    }
+  }
+
+  test("[KYUUBI #7942] INSERT OVERWRITE keeps other months in dynamic mode") {
+    withSparkSession() { spark =>
+      val table = "hive.default.overwrite_month"
+      val mode = SQLConf.PARTITION_OVERWRITE_MODE.key
+      withTempPartitionedTable(spark, table) {
+        spark.sql(s"INSERT INTO $table VALUES ('old', '2022', '01'), ('keep', '2022', '02')")
+        val plain = s"INSERT OVERWRITE TABLE $table VALUES ('plain', '2022', '01')"
+        val mixed = s"INSERT OVERWRITE TABLE $table PARTITION (year='2022', month) " +
+          "SELECT 'mixed' AS id, '01' AS month"
+        def checkMonths(first: String): Unit =
+          checkAnswer(spark.table(table), Seq(Row(first, "2022", "01"), Row("keep", "2022", "02")))
+
+        withSQLConf(mode -> "static") {
+          for (statement <- Seq(plain, mixed)) {
+            val error = intercept[KyuubiHiveConnectorException] {
+              spark.sql(statement).collect()
+            }
+            assert(error.getMessage.contains(s"$mode=dynamic"))
+            checkMonths("old")
+          }
+        }
+        withSQLConf(mode -> "dynamic") {
+          spark.sql(plain).collect()
+          checkMonths("plain")
+          spark.sql(mixed).collect()
+          checkMonths("mixed")
+        }
+      }
+    }
+  }
+
+  test("[KYUUBI #7942] an empty string filter must not overwrite a null partition") {
+    withSparkSession() { spark =>
+      val table = "hive.default.overwrite_default_partition"
+      withTempPartitionedTable(spark, table) {
+        spark.sql(s"INSERT INTO $table VALUES ('keep', null, '01')")
+        intercept[KyuubiHiveConnectorException] {
+          spark.sql(s"INSERT OVERWRITE $table PARTITION(year='', month='01') VALUES ('new')")
+        }
+        checkAnswer(spark.table(table), Seq(Row("keep", null, "01")))
       }
     }
   }
