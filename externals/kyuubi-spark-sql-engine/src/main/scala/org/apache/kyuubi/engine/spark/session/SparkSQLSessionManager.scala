@@ -19,6 +19,11 @@ package org.apache.kyuubi.engine.spark.session
 
 import java.util.concurrent.{ScheduledExecutorService, TimeUnit}
 
+import scala.collection.JavaConverters._
+import scala.collection.mutable.ArrayBuffer
+import scala.concurrent.duration.Duration
+import scala.util.control.NonFatal
+
 import org.apache.hadoop.fs.Path
 import org.apache.spark.api.python.KyuubiPythonGatewayServer
 import org.apache.spark.sql.SparkSession
@@ -32,6 +37,7 @@ import org.apache.kyuubi.engine.ShareLevel._
 import org.apache.kyuubi.engine.spark.{KyuubiSparkUtil, SparkSQLEngine}
 import org.apache.kyuubi.engine.spark.KyuubiSparkUtil.{engineId, getSessionConf}
 import org.apache.kyuubi.engine.spark.operation.SparkSQLOperationManager
+import org.apache.kyuubi.engine.spark.util.SparkCatalogUtils
 import org.apache.kyuubi.operation.OperationHandle
 import org.apache.kyuubi.session._
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
@@ -55,6 +61,7 @@ class SparkSQLSessionManager private (name: String, spark: SparkSession)
 
   private lazy val singleSparkSession = conf.get(ENGINE_SINGLE_SPARK_SESSION)
   private lazy val shareLevel = ShareLevel.withName(conf.get(ENGINE_SHARE_LEVEL))
+  private lazy val closeCatalogsEnabled = conf.get(ENGINE_SPARK_SESSION_CLOSE_CATALOGS_ENABLED)
 
   private lazy val userIsolatedSparkSession = conf.get(ENGINE_USER_ISOLATED_SPARK_SESSION)
   private lazy val userIsolatedIdleInterval =
@@ -67,6 +74,23 @@ class SparkSQLSessionManager private (name: String, spark: SparkSession)
     new java.util.HashMap[String, (Integer, java.lang.Long)]()
   private var userIsolatedSparkSessionThread: Option[ScheduledExecutorService] = None
 
+  private def isExclusiveSparkSession: Boolean =
+    !singleSparkSession && (shareLevel match {
+      case CONNECTION => false
+      case USER => true
+      case GROUP | SERVER | SERVER_LOCAL => userIsolatedSparkSession
+    })
+
+  private def closeSessionCatalogs(session: SparkSession): Unit = {
+    if (conf != null && closeCatalogsEnabled && session != null && (session ne spark)) {
+      try {
+        SparkCatalogUtils.closeCatalogs(session)
+      } catch {
+        case NonFatal(e) => warn("Error closing session catalogs", e)
+      }
+    }
+  }
+
   private def startUserIsolatedCacheChecker(): Unit = {
     if (!userIsolatedSparkSession) {
       userIsolatedSparkSessionThread =
@@ -75,17 +99,19 @@ class SparkSQLSessionManager private (name: String, spark: SparkSession)
         scheduleTolerableRunnableWithFixedDelay(
           thread,
           () => {
+            val evicted = new ArrayBuffer[SparkSession]()
             userIsolatedCacheLock.synchronized {
               val iter = userIsolatedCacheCount.entrySet().iterator()
               while (iter.hasNext) {
                 val kv = iter.next()
                 if (kv.getValue._1 == 0 &&
                   kv.getValue._2 + userIsolatedIdleTimeout < System.currentTimeMillis()) {
-                  userIsolatedCache.remove(kv.getKey)
+                  Option(userIsolatedCache.remove(kv.getKey)).foreach(evicted += _)
                   iter.remove()
                 }
               }
             }
+            evicted.foreach(closeSessionCatalogs)
           },
           userIsolatedIdleInterval,
           userIsolatedIdleInterval,
@@ -102,7 +128,18 @@ class SparkSQLSessionManager private (name: String, spark: SparkSession)
   override def stop(): Unit = {
     super.stop()
     KyuubiPythonGatewayServer.shutdown()
-    userIsolatedSparkSessionThread.foreach(_.shutdown())
+    val shutdownTimeout =
+      if (conf != null) conf.get(ENGINE_EXEC_POOL_SHUTDOWN_TIMEOUT) else 10000L
+    userIsolatedSparkSessionThread.foreach { thread =>
+      ThreadUtils.shutdown(thread, Duration(shutdownTimeout, TimeUnit.MILLISECONDS))
+    }
+    val cached = userIsolatedCacheLock.synchronized {
+      val sessions = userIsolatedCache.values().asScala.toVector
+      userIsolatedCache.clear()
+      userIsolatedCacheCount.clear()
+      sessions
+    }
+    cached.foreach(closeSessionCatalogs)
   }
 
   private def getOrNewSparkSession(user: String, sessionConf: Map[String, String]): SparkSession = {
@@ -123,8 +160,8 @@ class SparkSQLSessionManager private (name: String, spark: SparkSession)
               userIsolatedCacheCount.put(user, (count + 1, System.currentTimeMillis()))
               userIsolatedCache.get(user)
             } else {
-              userIsolatedCacheCount.put(user, (1, System.currentTimeMillis()))
               val newSession = newSparkSession(spark, sessionConf)
+              userIsolatedCacheCount.put(user, (1, System.currentTimeMillis()))
               userIsolatedCache.put(user, newSession)
               newSession
             }
@@ -137,20 +174,40 @@ class SparkSQLSessionManager private (name: String, spark: SparkSession)
       rootSparkSession: SparkSession,
       sessionConf: Map[String, String]): SparkSession = {
     val newSparkSession = rootSparkSession.newSession()
-    // The new session inherits configs from the SparkContext, i.e. the ones of the session which
-    // launched the engine. Apply this session's configs before running the initialization SQLs,
-    // otherwise catalog plugins touched by them get initialized with the stale configs.
-    validateAndNormalizeConf(sessionConf).foreach {
-      case (USE_CATALOG | USE_DATABASE, _) =>
-      case (key, value) => KyuubiSparkUtil.setModifiableConfig(newSparkSession, key, value)
+    try {
+      // The new session inherits configs from the SparkContext, i.e. the ones of the session which
+      // launched the engine. Apply this session's configs before running the initialization SQLs,
+      // otherwise catalog plugins touched by them get initialized with the stale configs.
+      validateAndNormalizeConf(sessionConf).foreach {
+        case (USE_CATALOG | USE_DATABASE, _) =>
+        case (key, value) => KyuubiSparkUtil.setModifiableConfig(newSparkSession, key, value)
+      }
+      KyuubiSparkUtil.initializeSparkSession(
+        newSparkSession,
+        sessionConf.get(ENGINE_SESSION_SPARK_INITIALIZE_SQL.key)
+          .filter(_.nonEmpty)
+          .map(_.split(";").toSeq)
+          .getOrElse(conf.get(ENGINE_SESSION_SPARK_INITIALIZE_SQL)))
+      newSparkSession
+    } catch {
+      case t: Throwable =>
+        closeSessionCatalogs(newSparkSession)
+        throw t
     }
-    KyuubiSparkUtil.initializeSparkSession(
-      newSparkSession,
-      sessionConf.get(ENGINE_SESSION_SPARK_INITIALIZE_SQL.key)
-        .filter(_.nonEmpty)
-        .map(_.split(";").toSeq)
-        .getOrElse(conf.get(ENGINE_SESSION_SPARK_INITIALIZE_SQL)))
-    newSparkSession
+  }
+
+  private[session] def releaseSparkSession(user: String, session: SparkSession): Unit = {
+    if (!singleSparkSession && !userIsolatedSparkSession) {
+      userIsolatedCacheLock.synchronized {
+        if (userIsolatedCacheCount.containsKey(user)) {
+          val (count, _) = userIsolatedCacheCount.get(user)
+          userIsolatedCacheCount.put(user, (math.max(0, count - 1), System.currentTimeMillis()))
+        }
+      }
+    }
+    if (isExclusiveSparkSession) {
+      closeSessionCatalogs(session)
+    }
   }
 
   override protected def createSession(
@@ -168,29 +225,24 @@ class SparkSQLSessionManager private (name: String, spark: SparkSession)
           case e: Exception => throw KyuubiSQLException(e)
         }
 
-      new SparkSessionImpl(
-        protocol,
-        user,
-        password,
-        ipAddress,
-        conf,
-        this,
-        sparkSession)
+      try {
+        new SparkSessionImpl(
+          protocol,
+          user,
+          password,
+          ipAddress,
+          conf,
+          this,
+          sparkSession)
+      } catch {
+        case t: Throwable =>
+          releaseSparkSession(user, sparkSession)
+          throw t
+      }
     }
   }
 
   override def closeSession(sessionHandle: SessionHandle): Unit = {
-    if (!userIsolatedSparkSession) {
-      val session = getSession(sessionHandle)
-      if (session != null) {
-        userIsolatedCacheLock.synchronized {
-          if (userIsolatedCacheCount.containsKey(session.user)) {
-            val (count, _) = userIsolatedCacheCount.get(session.user)
-            userIsolatedCacheCount.put(session.user, (count - 1, System.currentTimeMillis()))
-          }
-        }
-      }
-    }
     try {
       super.closeSession(sessionHandle)
     } catch {

@@ -2986,6 +2986,16 @@ object KyuubiConf {
       .timeConf
       .createWithDefault(Duration.ofMinutes(1).toMillis)
 
+  val ENGINE_SPARK_SESSION_CLOSE_CATALOGS_ENABLED: ConfigEntry[Boolean] =
+    buildConf("kyuubi.engine.spark.session.closeCatalogs.enabled")
+      .doc("When set to true, close AutoCloseable V2 CatalogPlugin instances in CatalogManager " +
+        "when releasing an isolated SparkSession. Do not enable if sessions create global " +
+        "temporary views, CACHE TABLE on V2 tables, or Structured Streaming queries that " +
+        "outlive the session.")
+      .version("1.14.0")
+      .booleanConf
+      .createWithDefault(false)
+
   val SERVER_EVENT_JSON_LOG_PATH: ConfigEntry[String] =
     buildConf("kyuubi.backend.server.event.json.log.path")
       .doc("The location of server events go for the built-in JSON logger")

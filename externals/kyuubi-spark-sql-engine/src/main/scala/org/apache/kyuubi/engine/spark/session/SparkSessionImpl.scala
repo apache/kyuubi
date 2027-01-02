@@ -18,7 +18,7 @@
 package org.apache.kyuubi.engine.spark.session
 
 import java.time.Duration
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicLong}
 
 import scala.util.Try
 
@@ -54,6 +54,7 @@ class SparkSessionImpl(
     conf.get(KYUUBI_SESSION_HANDLE_KEY).map(SessionHandle.fromUUID).getOrElse(SessionHandle())
   private val sessionRunTime = new AtomicLong(0)
   private val sessionCpuTime = new AtomicLong(0)
+  private val cleanupDone = new AtomicBoolean(false)
 
   override val sessionIdleTimeoutThreshold: Long = {
     conf.get(SESSION_IDLE_TIMEOUT.key)
@@ -128,18 +129,27 @@ class SparkSessionImpl(
   }
 
   override def close(): Unit = {
-    info(s"sessionId=${sessionEvent.sessionId}, " +
-      s"sessionRunTime=${formatDuration(sessionRunTime.get())}, " +
-      s"sessionCpuTime=${formatDuration(sessionCpuTime.get() / 1000000)}")
-    sessionEvent.endTime = System.currentTimeMillis()
-    sessionEvent.sessionRunTime = sessionRunTime.get()
-    sessionEvent.sessionCpuTime = sessionCpuTime.get()
-    EventBus.post(sessionEvent)
-    super.close()
-    spark.sessionState.catalog.getTempViewNames().foreach(spark.catalog.uncacheTable)
-    sessionManager.operationManager.asInstanceOf[SparkSQLOperationManager].closeILoop(handle)
-    sessionManager.operationManager.asInstanceOf[SparkSQLOperationManager].closePythonProcess(
-      handle)
+    try {
+      info(s"sessionId=${sessionEvent.sessionId}, " +
+        s"sessionRunTime=${formatDuration(sessionRunTime.get())}, " +
+        s"sessionCpuTime=${formatDuration(sessionCpuTime.get() / 1000000)}")
+      sessionEvent.endTime = System.currentTimeMillis()
+      sessionEvent.sessionRunTime = sessionRunTime.get()
+      sessionEvent.sessionCpuTime = sessionCpuTime.get()
+      EventBus.post(sessionEvent)
+      super.close()
+      spark.sessionState.catalog.getTempViewNames().foreach(spark.catalog.uncacheTable)
+      sessionManager.operationManager.asInstanceOf[SparkSQLOperationManager].closeILoop(handle)
+      sessionManager.operationManager.asInstanceOf[SparkSQLOperationManager].closePythonProcess(
+        handle)
+    } finally {
+      if (cleanupDone.compareAndSet(false, true)) {
+        sessionManager match {
+          case mgr: SparkSQLSessionManager => mgr.releaseSparkSession(user, spark)
+          case _ =>
+        }
+      }
+    }
   }
 
   def increaseRunAndCpuTime(runTime: Long, cpuTime: Long): Unit = {
