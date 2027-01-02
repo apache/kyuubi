@@ -31,7 +31,7 @@ import org.apache.kyuubi.config.KyuubiConf._
 import org.apache.kyuubi.operation.OperationManager
 import org.apache.kyuubi.service.CompositeService
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TProtocolVersion
-import org.apache.kyuubi.util.ThreadUtils
+import org.apache.kyuubi.util.{TempFileCleanupUtils, ThreadUtils}
 import org.apache.kyuubi.util.ThreadUtils.scheduleTolerableRunnableWithFixedDelay
 
 /**
@@ -145,6 +145,7 @@ abstract class SessionManager(name: String) extends CompositeService(name) {
       val rootPath = Paths.get(logRoot, sessionHandle.identifier.toString)
       try {
         Utils.deleteDirectoryRecursively(rootPath.toFile)
+        TempFileCleanupUtils.cancelDeleteOnExit(rootPath)
       } catch {
         case e: IOException =>
           error(s"Failed to delete session operation log directory ${rootPath.toString}", e)
