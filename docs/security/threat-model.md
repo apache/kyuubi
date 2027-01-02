@@ -62,6 +62,8 @@ behavior that an external system permits by policy as a Kyuubi vulnerability.
 - Kyuubi server frontends and protocol handling, including Thrift binary,
   Thrift HTTP, REST, the REST web UI, direct and proxied engine UIs, the Trino
   HTTP frontend, and every configured metrics reporter.
+- Kyuubi client libraries and tools, including the Hive JDBC driver, Beeline,
+  the REST client, and `kyuubi-ctl`.
 - Authentication and identity propagation for Kerberos, LDAP, JDBC, custom
   basic or bearer providers, and unauthenticated development modes.
 - Session, operation, batch, result, log, and engine lifecycle handling.
@@ -197,6 +199,7 @@ surface is documented in [`docs/client/rest/rest_api.md`](../client/rest/rest_ap
 | TB6 | Engine to data platform                         | Query identity reaches data and metadata services                            | Does Kyuubi preserve the configured authorization decision and tenant identity?                                               |
 | TB7 | Operator configuration and artifacts to runtime | Files, images, dependencies, and secrets become executable behavior          | Does an official artifact or Kyuubi code expose secrets, grant excess privilege, or change the security profile unexpectedly? |
 | TB8 | Data Agent and model or data-source provider    | Prompts, query results, credentials, and tool calls leave the engine process | Can a model or data-source interaction disclose data, change a data source, or run a tool outside the approved tenant scope?  |
+| TB9 | Server response to client library               | Server-controlled protocol data enters a client process                      | Can a server response cause a client to load unexpected code or cross its intended boundary?                                |
 
 Use a client IP value from a proxy header only for logs and policy checks. Do
 not use this value as proof of identity. Kyuubi configuration has separate
@@ -217,6 +220,7 @@ settings for the remote address and the forwarded header.
 | Service-discovery registrations and HA metadata                                                              | Medium          | High      | High         |
 | Cluster-manager applications, pods, and resource queues                                                      | Medium          | High      | High         |
 | Metrics and diagnostic endpoint data                                                                         | Medium          | Medium    | Medium       |
+| Client JVM, local credentials, and trusted server identity                                                   | High            | High      | High         |
 | Configuration and official release artifacts                                                                 | Medium          | Critical  | High         |
 | Worker threads, engine slots, cluster resources, and storage capacity                                        | Low to medium   | Medium    | High         |
 
@@ -231,6 +235,7 @@ settings for the remote address and the forwarded header.
 | A5 | Network or integration attacker                     | Can tamper with an unprotected or incorrectly verified connection to an identity, HA, cluster, or data service    | Feed false identity, policy, engine, or metadata information to Kyuubi.                                    |
 | A6 | Curious or negligent privileged operator            | Has legitimate access to configuration, secrets, logs, or cluster controls                                        | Accidentally expose secrets or create a deployment that violates the stated tenant boundary.               |
 | A7 | Malicious data, prompt, or model provider           | Can influence data returned to a Data Agent, the model endpoint, or a model-generated tool request                | Cause unauthorized SQL, data-source access, data disclosure, or cross-session history exposure.            |
+| A8 | Malicious or compromised server                     | Can return crafted protocol replies, class names, and exceptions to a Kyuubi client                           | Execute code in the client process or cross the client trust boundary.                                      |
 
 A6 does not define an administrator as an external attacker. An operator
 controls the deployment. Kyuubi must still fail safely, redact secrets, and use
@@ -259,6 +264,7 @@ implementation is vulnerable. Verify the code path and deployment profile.
 | T14 | Repudiation                                    | Security-relevant actions lose the identity or event information needed to determine who submitted, stopped, or altered a request.                                                                                     | TB1, TB3, TB5      | The loss prevents meaningful investigation and is caused by Kyuubi's handling, not by an operator choosing not to retain logs.                                                                                      |
 | T15 | Supply-chain tampering                         | A dependency, plugin, image, release artifact, or CI workflow can be substituted or altered without the expected verification boundary.                                                                                | TB7                | The weakness is in Kyuubi-owned build, release, chart, or dependency handling and can affect distributed users.                                                                                                     |
 | T16 | Tampering / Information disclosure / Elevation | Data Agent prompt or data-source content changes a model-generated tool call. Model output or provider output exposes another tenant's history, data, credentials, or tool result.                                     | TB4, TB6, TB8      | The behavior crosses a data-source, session, approval, or tenant boundary. Prompt injection without a security effect does not qualify.                                                                             |
+| T17 | Spoofing / Elevation                           | A malicious or compromised server returns a class name or exception that a Kyuubi client library loads or instantiates without validation.                                                                         | TB9                | The client loads attacker-controlled code or otherwise crosses a client trust boundary.                                                                                                                                |
 
 ## First-Pass Vulnerability Triage
 
@@ -294,6 +300,8 @@ Get these facts before you decide that a report is invalid:
   policy, redaction settings, and configuration response mode.
 - For Data Agent reports: model endpoint, API-key handling, data-source URL and
   credentials, share level, approval mode, session history, and tool call.
+- For client library reports: client version, server response, and JDK
+  version.
 
 A reporter can provide a severity or CVSS value. Treat this value as part of the
 claim. It is not the Kyuubi severity decision.
@@ -376,6 +384,11 @@ close a report only because confidence is low.
 | "A vulnerability affects the MySQL frontend."                               | The experimental MySQL frontend is outside this model. Report a MySQL-only finding as a normal bug. Kyuubi removed this frontend in 1.12.0.                                                                                                                                                                                                   |
 | "Metrics expose user or session information."                               | Treat the metrics listener as a separate operational endpoint. Verify bind address, network reachability, labels, and whether the deployment provides authentication or network isolation.                                                                                                                                                    |
 | "A vulnerability exists in Spark, Hadoop, Kubernetes, LDAP, or a database." | Determine whether Kyuubi introduces an unsafe integration, passes attacker-controlled input into the vulnerable path, or distributes the affected component. Otherwise classify it as `DEPENDENCY-OR-PLATFORM`.                                                                                                                               |
+| "A server returns a crafted exception class name to a Kyuubi client."        | `VALID-CANDIDATE` if the client loads or initializes server-controlled classes without verifying their expected type. Check the JDBC exception-reconstruction path and client version.                                                                                                                                                        |
+| "A user reads a server-local file through session or engine configuration."  | `VALID-CANDIDATE` unless the path is within an operator-configured local-directory allowlist. Verify every engine configuration alias and path normalization step before accepting the path as outside the list.                                                                                                                                |
+| "A username with LDAP special characters defeats an LDAP access restriction." | `VALID-CANDIDATE` when escaped usernames are not used for `customLDAPQuery` or `groupFilter` in bind-user mode. Verify LDAP escaping and the configured restriction.                                                                                                                                                                          |
+| "The engine UI proxy requests an arbitrary host or exposes internal services." | `VALID-CANDIDATE` when the proxy is enabled without host allowlisting, or when target validation can be bypassed. Verify proxy enablement and `kyuubi.frontend.rest.engine.ui.proxy.hosts`.                                                                                                                                                   |
+| "A batch upload filename escapes the upload directory."                      | `VALID-CANDIDATE` when a client-supplied multipart filename can write outside the intended temporary upload directory. Verify filename sanitization, path normalization, and confinement.                                                                                                                                                      |
 | "A report bundles several unrelated findings."                               | Assess each claim separately. A known-invalid, expected, or duplicate finding does not invalidate the other findings in the same report.                                                                                                                                                                                                      |
 
 ## Existing Controls and Evidence
@@ -438,13 +451,30 @@ Verify these controls when they apply to a report:
   user-accessible local directories. See
   [`docs/security/kinit.md`](kinit.md) and
   [`docs/security/hadoop_credentials_manager.md`](hadoop_credentials_manager.md).
-- The local-directory allow list is empty by default. The redaction regular
-  expression is optional. REST configuration responses support `ORIGINAL`,
-  `REDACTED`, and `NONE` modes. Check these settings when you assess secret
-  exposure. A documentation warning does not enforce a control.
+- The local-directory allow list is empty by default. It must cover all engine
+  local-file configuration keys, including aliases, after path normalization.
+  Check for missing engine-specific validation before accepting a path as
+  outside the list. The redaction regular expression is optional. REST
+  configuration responses support `ORIGINAL`, `REDACTED`, and `NONE` modes.
+  Check these settings when you assess secret exposure. A documentation warning
+  does not enforce a control.
 - Batch resource uploads are enabled by default and their maximum file sizes
-  are unlimited by default. Check connection, engine-startup, upload,
-  temporary-file, and query limits during availability triage.
+  are unlimited by default. Uploaded filenames must be sanitized and confined
+  to the intended upload directory; path traversal can write outside it. Check
+  connection, engine-startup, upload, temporary-file, and query limits during
+  availability triage.
+- LDAP authentication in bind-user mode must escape special characters in
+  usernames before constructing `customLDAPQuery` or applying `groupFilter`.
+  Access restrictions must not be bypassed by LDAP filter syntax in a username.
+  See [`docs/security/ldap.md`](ldap.md).
+- Client libraries must verify server-controlled input. The Hive JDBC driver
+  must validate exception class names before loading or initializing them. Check
+  client versions and connection settings for client-side trust failures.
+- The engine UI proxy is disabled by default, so the web UI normally opens an
+  engine's native URL directly. When enabled, it must restrict target hosts with
+  `kyuubi.frontend.rest.engine.ui.proxy.hosts`; verify host parsing and allowlist
+  checks. Direct and proxied engine UIs have independent authentication,
+  network, and action boundaries that must be assessed.
 - The Helm chart uses a service account and a namespaced role for engine pod
   operations. The deployment guides also contain broader `edit` and
   `clusterrolebinding` examples. Treat these examples as official security
@@ -456,9 +486,6 @@ Verify these controls when they apply to a report:
   the frontend authentication filter. Kyuubi also supports JMX, JSON, console,
   and SLF4J reporters. Assess the destination, permissions, labels, and exposure
   of each enabled reporter.
-- The engine UI proxy is disabled by default, so the web UI normally opens an
-  engine's native URL directly. Direct and proxied engine UIs have independent
-  authentication, network, and action boundaries that must be assessed.
 - The Spark authorization extension delegates policy decisions to Ranger and
   supports policy auditing. See
   [`docs/security/authorization/spark/install.md`](authorization/spark/install.md).
@@ -502,6 +529,9 @@ configuration.
   assess a report.
 - The Data Agent adds a model-provider, prompt, data-source, browser-history,
   and tool-approval boundary.
+- Kyuubi client libraries execute in environments outside the server's control.
+  A malicious or compromised server can send crafted protocol responses;
+  client-side validation defects remain part of this model.
 - An application-level availability boundary is difficult to establish for
   arbitrary SQL workloads. A report must show a service crash, a limit bypass,
   or an effect on another tenant. High resource use alone does not qualify.
