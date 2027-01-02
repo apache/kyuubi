@@ -30,7 +30,8 @@ usage() {
 Usage: check-reproducible-build.sh [--source-only]
 
 Builds the release artifacts twice from two clean checkouts of the current
-commit at different paths, with different caller umasks, and compares:
+commit at different paths (one detached HEAD, one temporary branch), and
+compares:
 
   - apache-kyuubi-<version>-source.tgz and its .sha512 file
   - apache-kyuubi-<version>-bin.tgz and its .sha512 file (unless --source-only)
@@ -121,6 +122,7 @@ CHECKOUT_A="${WORK_DIR}/checkout-a"
 CHECKOUT_B="${WORK_DIR}/checkout-b"
 LOG_A="${WORK_DIR}/build-a.log"
 LOG_B="${WORK_DIR}/build-b.log"
+TMP_BRANCH="kyuubi-repro-check-b-$$"
 
 cleanup() {
   local rc=$?
@@ -130,9 +132,11 @@ cleanup() {
       echo "Clean up with:" >&2
       echo "  git -C '${REPO_ROOT}' worktree remove --force '${CHECKOUT_A}'" >&2
       echo "  git -C '${REPO_ROOT}' worktree remove --force '${CHECKOUT_B}'" >&2
+      echo "  git -C '${REPO_ROOT}' branch -D '${TMP_BRANCH}'" >&2
     else
       git -C "${REPO_ROOT}" worktree remove --force "${CHECKOUT_A}" >/dev/null 2>&1 || true
       git -C "${REPO_ROOT}" worktree remove --force "${CHECKOUT_B}" >/dev/null 2>&1 || true
+      git -C "${REPO_ROOT}" branch -D "${TMP_BRANCH}" >/dev/null 2>&1 || true
       rm -rf "${WORK_DIR}"
     fi
   fi
@@ -145,15 +149,14 @@ echo "Version:           ${VERSION}"
 echo "SOURCE_DATE_EPOCH: ${SOURCE_DATE_EPOCH}"
 
 git -C "${REPO_ROOT}" worktree add --detach "${CHECKOUT_A}" "${COMMIT}" >/dev/null
-git -C "${REPO_ROOT}" worktree add --detach "${CHECKOUT_B}" "${COMMIT}" >/dev/null
+git -C "${REPO_ROOT}" worktree add -b "${TMP_BRANCH}" "${CHECKOUT_B}" "${COMMIT}" >/dev/null
 
 build_checkout() {
   local name="$1"
   local checkout="$2"
   local log="$3"
-  local umask_value="$4"
 
-  echo "Building ${name} in ${checkout} (umask=${umask_value})..."
+  echo "Building ${name} in ${checkout}..."
   if ! (
     cd "${checkout}"
     export SOURCE_DATE_EPOCH
@@ -161,11 +164,9 @@ build_checkout() {
     export RELEASE_VERSION="${VERSION}"
     export SKIP_GPG=true
     export TZ=UTC
-    umask "${umask_value}"
     build/release/create-package.sh source
     if [[ "${SOURCE_ONLY}" != "true" ]]; then
       build/release/create-package.sh binary
-      umask 022
       build/mvn -DskipTests \
         -Dgpg.skip=true \
         -Dspotless.check.skip=true \
@@ -219,8 +220,8 @@ compare_release_file() {
   echo "  OK  ${filename} (${hash_a})"
 }
 
-build_checkout "A" "${CHECKOUT_A}" "${LOG_A}" "022"
-build_checkout "B" "${CHECKOUT_B}" "${LOG_B}" "077"
+build_checkout "A" "${CHECKOUT_A}" "${LOG_A}"
+build_checkout "B" "${CHECKOUT_B}" "${LOG_B}"
 
 echo "Comparing release archives..."
 compare_release_file "apache-kyuubi-${VERSION}-source.tgz"

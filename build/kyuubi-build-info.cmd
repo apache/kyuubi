@@ -38,12 +38,11 @@ echo user=^<unknown^>
 
 FOR /F %%i IN ('git rev-parse HEAD') DO SET "revision=%%i"
 FOR /F "delims=" %%i IN ('git show -s --format^=%%ci HEAD') DO SET "revision_time=%%i"
-FOR /F %%i IN ('git rev-parse --abbrev-ref HEAD') DO SET "branch=%%i"
 FOR /F "delims=" %%i IN ('git show -s --format^=%%cI HEAD') DO SET "date=%%i"
 
 echo revision=%revision%
 echo revision_time=%revision_time%
-echo branch=%branch%
+echo branch=^<unknown^>
 echo date=%date%
 echo url=https://github.com/apache/kyuubi
 GOTO:EOF

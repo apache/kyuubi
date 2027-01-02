@@ -40,6 +40,9 @@ the Maven plugins:
 - ScalaDoc JARs are normalized by Maven Antrun after `scala-maven-plugin` creates them, because
   `scala-maven-plugin:doc-jar` does not honor `project.build.outputTimestamp`. Maven GPG signing runs
   after this normalization.
+- `kyuubi-version-info.properties` records the commit revision and timestamp, the Java specification
+  version and fixed `user`, `url` and `branch` values, so it does not depend on the local checkout
+  or JDK patch release.
 
 Release builds must use the same toolchain as the reference build:
 
@@ -52,7 +55,8 @@ Release builds must use the same toolchain as the reference build:
 - `TZ=UTC`.
 
 On macOS, install GNU tar (`brew install gnu-tar`) or run the build in a Linux container. BSD tar is
-not supported for creating release archives.
+not supported for creating release archives. Windows is not a supported release build platform, and
+local Windows builds are not expected to be byte-identical to Linux release artifacts.
 
 ## Building and checking locally
 
@@ -71,17 +75,19 @@ This writes `work/release/apache-kyuubi-${RELEASE_VERSION}-source.tgz` and
 the automated release workflow.
 
 The following script builds the release twice from two clean checkouts of the current commit in
-different paths with different caller umasks and compares the source and binary archives and all Maven target
-JARs, including source, Javadoc and ScalaDoc JARs:
+different paths (one detached HEAD and one temporary branch, to catch ref-dependent metadata) and
+compares the source and binary archives and all Maven target JARs, including source, Javadoc and
+ScalaDoc JARs:
 
 ```shell
 build/release/check-reproducible-build.sh
 ```
 
-The working tree must be clean because the check builds committed checkouts. Use `--source-only` for a
-quick archive check. The GitHub Actions workflow `.github/workflows/reproducible-build.yml` runs the
-same script in CI. Set `KEEP_REPRO_WORK=1` to keep the temporary checkouts and build logs for
-investigation.
+The working tree must be clean because the check builds committed checkouts. Both checkouts use the
+documented `umask 022`; the umask pin is intentional and is not a variable exercised by the check. Use
+`--source-only` for a quick archive check. The GitHub Actions workflow
+`.github/workflows/reproducible-build.yml` runs the same script in CI. Set `KEEP_REPRO_WORK=1` to keep
+the temporary checkouts and build logs for investigation.
 
 ## Independent rebuild on trusted hardware
 

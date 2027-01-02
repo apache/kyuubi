@@ -34,7 +34,7 @@ echo_build_properties() {
   echo 'user=<unknown>'
   echo revision=$(git rev-parse HEAD)
   echo revision_time=$(git show -s --format=%ci HEAD)
-  echo branch=$(git rev-parse --abbrev-ref HEAD)
+  echo 'branch=<unknown>'
   echo date=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
   echo url=https://github.com/apache/kyuubi
 }
