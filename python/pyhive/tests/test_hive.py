@@ -96,6 +96,13 @@ class TestHive(unittest.TestCase, DBAPITestCase):
         connect.assert_called_once()
         sleep.assert_not_called()
 
+    def test_type_object(self):
+        code = ttypes.TTypeId._VALUES_TO_NAMES[ttypes.TTypeId.INT_TYPE]
+        self.assertEqual(code, hive.INT_TYPE)
+        self.assertEqual(hive.INT_TYPE, code)
+        self.assertNotEqual(code, hive.STRING_TYPE)
+        self.assertEqual({hive.INT_TYPE: int}[code], int)
+
     @with_cursor
     def test_description(self, cursor):
         cursor.execute('SELECT * FROM one_row')

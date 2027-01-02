@@ -44,6 +44,10 @@ class TestPresto(unittest.TestCase, DBAPITestCase):
         self.assertEqual(escaper.escape_args((datetime.datetime(2020, 4, 17, 12, 0, 0, 123456),)),
                          ("timestamp '2020-04-17 12:00:00.123'",))
 
+    def test_type_object(self):
+        self.assertEqual('bigint', presto.FIXED_INT_64)
+        self.assertNotEqual('double', presto.FIXED_INT_64)
+
     @with_cursor
     def test_description(self, cursor):
         cursor.execute('SELECT 1 AS foobar FROM one_row')
