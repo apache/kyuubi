@@ -21,6 +21,9 @@ set -o pipefail
 set -e
 set -x
 
+# Keep permissions inside generated JARs and archives independent of the caller's umask.
+umask 022
+
 ASF_USERNAME=${ASF_USERNAME:?"ASF_USERNAME is required"}
 ASF_PASSWORD=${ASF_PASSWORD:?"ASF_PASSWORD is required"}
 RELEASE_VERSION=${RELEASE_VERSION:?"RELEASE_VERSION is required, e.g. 1.7.0"}
@@ -76,6 +79,22 @@ KYUUBI_DIR="$(cd "$(dirname "$0")"/../..; pwd)"
 RELEASE_DIR="${KYUUBI_DIR}/work/release"
 SVN_STAGING_DIR="${KYUUBI_DIR}/work/svn-dev"
 SVN_RELEASE_DIR="${KYUUBI_DIR}/work/svn-release"
+
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+  SOURCE_DATE_EPOCH="$(git -C "${KYUUBI_DIR}" log -1 --format=%ct 2>/dev/null || true)"
+fi
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+  echo "SOURCE_DATE_EPOCH is not set and could not be derived from git" >&2
+  exit 1
+fi
+export SOURCE_DATE_EPOCH
+export TZ=UTC
+if date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ >/dev/null 2>&1; then
+  PROJECT_BUILD_OUTPUT_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
+else
+  PROJECT_BUILD_OUTPUT_TIMESTAMP="$(date -u -r "${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
+fi
+export MAVEN_ARGS="${MAVEN_ARGS:-} -Dproject.build.outputTimestamp=${PROJECT_BUILD_OUTPUT_TIMESTAMP}"
 
 package() {
   SKIP_GPG="false" RELEASE_VERSION="${RELEASE_VERSION}" $KYUUBI_DIR/build/release/create-package.sh source

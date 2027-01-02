@@ -269,6 +269,8 @@
         <maven.scalastyle.skip>false</maven.scalastyle.skip>
         <!-- Needed for consistent times -->
         <maven.build.timestamp.format>yyyy-MM-dd HH:mm:ss z</maven.build.timestamp.format>
+        <!-- Fixed default for reproducible builds; release scripts override with the tag commit time. -->
+        <project.build.outputTimestamp>1980-01-01T00:00:02Z</project.build.outputTimestamp>
 
         <!-- Package to use when relocating shaded classes. -->
         <kyuubi.shade.packageName>org.apache.kyuubi.shade</kyuubi.shade.packageName>
@@ -1370,6 +1372,38 @@
                                 </target>
                             </configuration>
                         </execution>
+                        <!-- scala-maven-plugin:doc-jar does not honor project.build.outputTimestamp, so
+                             normalize the scaladoc jar after it is created in the package phase. GPG signing
+                             runs in the verify phase, after this normalization. -->
+                        <execution>
+                            <id>normalize-scaladoc-jar</id>
+                            <goals>
+                                <goal>run</goal>
+                            </goals>
+                            <phase>package</phase>
+                            <configuration>
+                                <target xmlns:if="ant:if">
+                                    <property name="scaladoc.jar" value="${project.build.directory}/${project.build.finalName}-javadoc.jar"></property>
+                                    <condition property="scaladoc.normalize">
+                                        <and>
+                                            <equals arg1="${maven.scaladoc.skip}" arg2="false"></equals>
+                                            <available file="${project.build.directory}/site/scaladocs" type="dir"></available>
+                                            <available file="${scaladoc.jar}" type="file"></available>
+                                        </and>
+                                    </condition>
+                                    <delete dir="${project.build.directory}/scaladoc-jar-content" if:set="scaladoc.normalize"></delete>
+                                    <unzip dest="${project.build.directory}/scaladoc-jar-content" if:set="scaladoc.normalize" src="${scaladoc.jar}"></unzip>
+                                    <delete file="${scaladoc.jar}" if:set="scaladoc.normalize"></delete>
+                                    <zip destfile="${scaladoc.jar}" modificationtime="${project.build.outputTimestamp}" if:set="scaladoc.normalize">
+                                        <zipfileset dir="${project.build.directory}/scaladoc-jar-content/META-INF" filemode="644" includes="MANIFEST.MF" prefix="META-INF"></zipfileset>
+                                        <zipfileset dir="${project.build.directory}/scaladoc-jar-content" dirmode="755" filemode="644">
+                                            <exclude name="META-INF/MANIFEST.MF"></exclude>
+                                        </zipfileset>
+                                    </zip>
+                                    <delete dir="${project.build.directory}/scaladoc-jar-content" if:set="scaladoc.normalize"></delete>
+                                </target>
+                            </configuration>
+                        </execution>
                     </executions>
                 </plugin>
 
@@ -1480,7 +1514,7 @@
                             <goals>
                                 <goal>doc-jar</goal>
                             </goals>
-                            <phase>verify</phase>
+                            <phase>package</phase>
                             <configuration>
                                 <skip>${maven.scaladoc.skip}</skip>
                             </configuration>
@@ -2366,6 +2400,7 @@
                                 <goals>
                                     <goal>jar</goal>
                                 </goals>
+                                <phase>prepare-package</phase>
                             </execution>
                         </executions>
                     </plugin>

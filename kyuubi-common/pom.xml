@@ -232,7 +232,7 @@
                                     <arg value="${project.basedir}/../build/kyuubi-build-info"></arg>
                                     <arg value="${project.build.directory}/extra-resources"></arg>
                                     <arg value="${project.version}"></arg>
-                                    <arg value="${java.version}"></arg>
+                                    <arg value="${java.specification.version}"></arg>
                                     <arg value="${scala.binary.version}"></arg>
                                     <arg value="${spark.version}"></arg>
                                     <arg value="${hive.version}"></arg>
@@ -246,7 +246,7 @@
                                     <arg value="${project.basedir}/../build/kyuubi-build-info.cmd"></arg>
                                     <arg value="${project.build.directory}/extra-resources"></arg>
                                     <arg value="${project.version}"></arg>
-                                    <arg value="${java.version}"></arg>
+                                    <arg value="${java.specification.version}"></arg>
                                     <arg value="${scala.binary.version}"></arg>
                                     <arg value="${spark.version}"></arg>
                                     <arg value="${hive.version}"></arg>

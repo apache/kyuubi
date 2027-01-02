@@ -198,6 +198,17 @@
                     </execution>
                 </executions>
             </plugin>
+
+            <!-- The cross-version-test profile contains an absolute systemPath; keep it out of deployed POMs. -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>flatten-maven-plugin</artifactId>
+                <configuration>
+                    <pomElements>
+                        <profiles>remove</profiles>
+                    </pomElements>
+                </configuration>
+            </plugin>
         </plugins>
         <outputDirectory>target/scala-${scala.binary.version}/classes</outputDirectory>
         <testOutputDirectory>target/scala-${scala.binary.version}/test-classes</testOutputDirectory>

@@ -30,15 +30,24 @@ echo_build_properties() {
   echo kyuubi_hadoop_version="$7"
   echo kyuubi_flink_version="$8"
   echo kyuubi_trino_version="$9"
-  # if for some reason the shell doesn't have $USER defined
-  # (e.g., ssh'd in to execute a command)
-  # let's get the effective username and use that
-  echo user="${USER:-$(id -nu)}"
-  echo revision=$(git rev-parse HEAD)
-  echo revision_time=$(git show -s --format=%ci HEAD)
-  echo branch=$(git rev-parse --abbrev-ref HEAD)
-  echo date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  echo url=$(git config --get remote.origin.url)
+  # Keep the build metadata deterministic so the properties file is reproducible.
+  build_epoch="${SOURCE_DATE_EPOCH:-315532802}"
+  if date -u -d "@${build_epoch}" +%Y-%m-%dT%H:%M:%SZ >/dev/null 2>&1; then
+    fallback_date="$(date -u -d "@${build_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
+    fallback_revision_time="$(date -u -d "@${build_epoch}" '+%Y-%m-%d %H:%M:%S +0000')"
+  else
+    fallback_date="$(date -u -r "${build_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
+    fallback_revision_time="$(date -u -r "${build_epoch}" '+%Y-%m-%d %H:%M:%S +0000')"
+  fi
+  revision="$(git rev-parse HEAD 2>/dev/null || :)"
+  revision_time="$(git show -s --format=%ci HEAD 2>/dev/null || :)"
+  build_date="$(git show -s --format=%cI HEAD 2>/dev/null || :)"
+  echo 'user=<unknown>'
+  echo "revision=${revision:-<unknown>}"
+  echo "revision_time=${revision_time:-${fallback_revision_time}}"
+  echo 'branch=<unknown>'
+  echo "date=${build_date:-${fallback_date}}"
+  echo url=https://github.com/apache/kyuubi
 }
 
 echo_build_properties "$@" > "$BUILD_INFO"
