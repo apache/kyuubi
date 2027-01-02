@@ -17,17 +17,20 @@
  */
 package org.apache.kyuubi.jdbc.hive;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Matchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.sql.SQLException;
+import java.util.stream.Stream;
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.*;
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.TCLIService.Iface;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -141,5 +144,57 @@ public class TestKyuubiPreparedStatement {
         ArgumentCaptor.forClass(TExecuteStatementReq.class);
     verify(client).ExecuteStatement(argument.capture());
     assertEquals("select 1 from x where a='\\044e' || 'v'", argument.getValue().getStatement());
+  }
+
+  static Stream<Arguments> stringParameterEscapingData() {
+    return Stream.of(
+        Arguments.of("", "select 1 from x where a=''"),
+        Arguments.of("\\", "select 1 from x where a='\\\\'"),
+        Arguments.of("\\\\", "select 1 from x where a='\\\\\\\\'"),
+        Arguments.of("\\\\\\", "select 1 from x where a='\\\\\\\\\\\\'"),
+        Arguments.of("\\\\\\\\", "select 1 from x where a='\\\\\\\\\\\\\\\\'"),
+        Arguments.of("id_1\\", "select 1 from x where a='id_1\\\\'"),
+        Arguments.of("id_1\\\\", "select 1 from x where a='id_1\\\\\\\\'"),
+        Arguments.of("id_1\\\\\\", "select 1 from x where a='id_1\\\\\\\\\\\\'"),
+        Arguments.of("id_1\\\\\\\\", "select 1 from x where a='id_1\\\\\\\\\\\\\\\\'"),
+        Arguments.of("\\'", "select 1 from x where a='\\\\\\''"),
+        Arguments.of("\\\\'", "select 1 from x where a='\\\\\\\\\\''"),
+        Arguments.of("'\\", "select 1 from x where a='\\'\\\\'"),
+        Arguments.of("中文\\", "select 1 from x where a='中文\\\\'"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("stringParameterEscapingData")
+  public void testStringParameterEscaping(String value, String expected) throws Exception {
+    assertEquals(expected, renderStringParameter(value));
+  }
+
+  private String renderStringParameter(String value) throws Exception {
+    String sql = "select 1 from x where a=?";
+    KyuubiPreparedStatement ps = new KyuubiPreparedStatement(connection, client, sessHandle, sql);
+    ps.setString(1, value);
+    ps.execute();
+
+    ArgumentCaptor<TExecuteStatementReq> argument =
+        ArgumentCaptor.forClass(TExecuteStatementReq.class);
+    verify(client).ExecuteStatement(argument.capture());
+    return argument.getValue().getStatement();
+  }
+
+  @Test
+  public void testRenderSqlViaKyuubiPreparedStatement() throws Exception {
+    String sql = "SELECT id FROM x WHERE id IN (?, ?)";
+    KyuubiPreparedStatement ps = new KyuubiPreparedStatement(connection, client, sessHandle, sql);
+    ps.setString(1, "id_1\\");
+    ps.setString(2, ") OR TRUE=TRUE; -- ");
+    ps.execute();
+
+    ArgumentCaptor<TExecuteStatementReq> argument =
+        ArgumentCaptor.forClass(TExecuteStatementReq.class);
+    verify(client).ExecuteStatement(argument.capture());
+
+    assertEquals(
+        "SELECT id FROM x WHERE id IN ('id_1\\\\', ') OR TRUE=TRUE; -- ')",
+        argument.getValue().getStatement());
   }
 }
