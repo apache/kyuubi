@@ -170,18 +170,27 @@ class HiveBatchWrite(
               s"Dynamic partition key ${toSQLValue(key, StringType)} " +
                 "is not among written partition paths.")
         }
-        val partitionColumnNames = table.partitionColumnNames.map(_.toLowerCase(Locale.ROOT))
-        val tablePath = new Path(table.location)
-        val partitionPath = ExternalCatalogUtils.generatePartitionPath(
-          updatedPartitionSpec,
-          partitionColumnNames,
-          tablePath)
+        // A registered partition is overwritten by Hive at its registered location, which may be
+        // a custom location rather than the default path constructed below. Delete the default
+        // path only when the partition is not registered.
+        val existingPartition = externalCatalog.getPartitionOption(
+          table.database,
+          table.identifier.table,
+          updatedPartitionSpec)
+        if (existingPartition.isEmpty) {
+          val partitionColumnNames = table.partitionColumnNames.map(_.toLowerCase(Locale.ROOT))
+          val tablePath = new Path(table.location)
+          val partitionPath = ExternalCatalogUtils.generatePartitionPath(
+            updatedPartitionSpec,
+            partitionColumnNames,
+            tablePath)
 
-        val fs = partitionPath.getFileSystem(hadoopConf)
-        if (fs.exists(partitionPath)) {
-          if (!fs.delete(partitionPath, true)) {
-            throw KyuubiHiveConnectorException(s"Cannot remove partition directory " +
-              s"'$partitionPath'")
+          val fs = partitionPath.getFileSystem(hadoopConf)
+          if (fs.exists(partitionPath)) {
+            if (!fs.delete(partitionPath, true)) {
+              throw KyuubiHiveConnectorException(s"Cannot remove partition directory " +
+                s"'$partitionPath'")
+            }
           }
         }
       }

@@ -17,6 +17,8 @@
 
 package org.apache.kyuubi.spark.connector.hive
 
+import java.io.File
+
 import org.apache.spark.sql.{AnalysisException, Row, SparkSession}
 import org.apache.spark.sql.types.{DataTypes, StructField, StructType}
 
@@ -578,6 +580,37 @@ class HiveQuerySuite extends KyuubiHiveTest {
              |""".stripMargin).collect()
 
         checkQueryResult(s"select * from $table", spark, Array(Row.apply("zhao", "2023-09-21")))
+      }
+    }
+  }
+
+  test("[KYUUBI #7945] Dynamic overwrite of registered and dropped external partitions") {
+    withTempDir { dir =>
+      val tableName = "kyuubi_7945"
+      val sessionTable = s"default.$tableName"
+      val table = s"hive.$sessionTable"
+      val tableDir = new File(dir.getCanonicalFile, "table")
+      val customDir = new File(dir.getCanonicalFile, "custom")
+      withSQLConf("hive.exec.dynamic.partition.mode" -> "nonstrict") {
+        dropTableAfter(table) {
+          // Manage partitions through the session catalog, but write through KSHC.
+          spark.sql(s"CREATE EXTERNAL TABLE $sessionTable (id INT) PARTITIONED BY (p INT) " +
+            s"STORED AS PARQUET LOCATION '${tableDir.toURI}'")
+          spark.sql(s"ALTER TABLE $sessionTable ADD PARTITION (p=1) LOCATION '${customDir.toURI}'")
+          val secondPartitionDir = new File(tableDir, "p=1")
+          spark.sql(s"ALTER TABLE $sessionTable ADD PARTITION (p=2) " +
+            s"LOCATION '${secondPartitionDir.toURI}'")
+          spark.sql(s"INSERT INTO $table VALUES (1, 1), (2, 2), (3, 3)")
+          spark.sql(s"ALTER TABLE $sessionTable DROP PARTITION (p=3)")
+          val droppedPartitionDir = new File(tableDir, "p=3")
+          checkAnswer(spark.read.parquet(droppedPartitionDir.toString), Row(3))
+
+          spark.sql(s"INSERT OVERWRITE $table VALUES (10, 1), (30, 3)")
+          checkAnswer(spark.sql(s"SELECT * FROM $table"), Seq(Row(10, 1), Row(2, 2), Row(30, 3)))
+          val catalog = spark.sharedState.externalCatalog
+          val location = catalog.getPartition("default", tableName, Map("p" -> "1")).location
+          assert(new File(location).getCanonicalFile == customDir)
+        }
       }
     }
   }
