@@ -66,21 +66,23 @@ public abstract class KyuubiArrowBasedResultSet implements SQLResultSet {
   @Override
   public int findColumn(String columnName) throws SQLException {
     int columnIndex = 0;
-    boolean findColumn = false;
+    // A full label match wins over a match on the part after the last dot
+    int unqualifiedMatch = -1;
     for (String normalizedColumnName : normalizedColumnNames) {
       ++columnIndex;
+      if (normalizedColumnName.equalsIgnoreCase(columnName)) {
+        return columnIndex;
+      }
       String[] names = normalizedColumnName.split("\\.");
       String name = names[names.length - 1];
-      if (name.equalsIgnoreCase(columnName) || normalizedColumnName.equalsIgnoreCase(columnName)) {
-        findColumn = true;
-        break;
+      if (unqualifiedMatch == -1 && name.equalsIgnoreCase(columnName)) {
+        unqualifiedMatch = columnIndex;
       }
     }
-    if (!findColumn) {
+    if (unqualifiedMatch == -1) {
       throw new KyuubiSQLException("Could not find " + columnName + " in " + normalizedColumnNames);
-    } else {
-      return columnIndex;
     }
+    return unqualifiedMatch;
   }
 
   @Override
