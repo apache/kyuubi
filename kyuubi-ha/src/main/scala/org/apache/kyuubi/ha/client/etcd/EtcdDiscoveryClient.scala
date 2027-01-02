@@ -131,16 +131,37 @@ class EtcdDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
     response != null
   }
 
-  override def getChildren(path: String): List[String] = {
-    val kvs = kvClient.get(
+  // etcd has a flat keyspace, so a raw prefix query on a path also matches
+  // sibling paths that merely share the prefix (e.g. ".../al" matching
+  // ".../alice" or ".../engine-pool-1" matching ".../engine-pool-10").
+  // Child lookups must therefore go through the "path/" boundary.
+  private def childPrefix(path: String): String = {
+    if (path.endsWith("/")) path else path + "/"
+  }
+
+  private def prefixExists(prefix: String): Boolean = {
+    kvClient.get(
+      ByteSequence.from(prefix.getBytes()),
+      GetOption.newBuilder().isPrefix(true).withCountOnly(true).withLimit(1).build())
+      .get().getCount > 0
+  }
+
+  private def exactExists(path: String): Boolean = {
+    kvClient.get(
       ByteSequence.from(path.getBytes()),
-      GetOption.newBuilder().isPrefix(true).build()).get().getKvs
-    if (kvs.isEmpty) {
-      List.empty
-    } else {
-      kvs.asScala.map(kv => kv.getKey.toString(UTF_8).stripPrefix(path).stripPrefix("/"))
-        .filter(key => key.nonEmpty && !key.startsWith("lock")).toList
-    }
+      GetOption.newBuilder().withCountOnly(true).withLimit(1).build())
+      .get().getCount > 0
+  }
+
+  override def getChildren(path: String): List[String] = {
+    val prefix = childPrefix(path)
+    val kvs = kvClient.get(
+      ByteSequence.from(prefix.getBytes()),
+      GetOption.newBuilder().isPrefix(true).withKeysOnly(true).build()).get().getKvs
+    // Only immediate child names, like ZookeeperDiscoveryClient: nested keys
+    // collapse to their first segment and the lock child is not a child node.
+    kvs.asScala.map(kv => kv.getKey.toString(UTF_8).stripPrefix(prefix).split("/", 2).head)
+      .filter(key => key.nonEmpty && key != "lock").distinct.toList
   }
 
   override def pathExists(path: String): Boolean = {
@@ -148,15 +169,21 @@ class EtcdDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
   }
 
   override def pathNonExists(path: String, isPrefix: Boolean = true): Boolean = {
-    kvClient.get(
-      ByteSequence.from(path.getBytes()),
-      GetOption.newBuilder().isPrefix(isPrefix).build()).get().getKvs.isEmpty
+    if (!isPrefix) {
+      !exactExists(path)
+    } else {
+      // The path itself or a key under "path/", never a sibling prefix match.
+      !exactExists(path) && !prefixExists(childPrefix(path))
+    }
   }
 
   override def delete(path: String, deleteChildren: Boolean = false): Unit = {
-    kvClient.delete(
-      ByteSequence.from(path.getBytes()),
-      DeleteOption.newBuilder().isPrefix(deleteChildren).build()).get()
+    kvClient.delete(ByteSequence.from(path.getBytes())).get()
+    if (deleteChildren) {
+      kvClient.delete(
+        ByteSequence.from(childPrefix(path).getBytes()),
+        DeleteOption.newBuilder().isPrefix(true).build()).get()
+    }
   }
 
   override def monitorState(serviceDiscovery: ServiceDiscovery): Unit = {
@@ -220,11 +247,18 @@ class EtcdDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
       sizeOpt: Option[Int] = None,
       silent: Boolean = false): Seq[ServiceNodeInfo] = {
     try {
-      val hosts = getChildren(DiscoveryPaths.makePath(null, namespace))
-      val size = sizeOpt.getOrElse(hosts.size)
-      hosts.takeRight(size).map { p =>
-        val path = DiscoveryPaths.makePath(namespace, p)
-        val instance = new String(getData(path), UTF_8)
+      // One prefix get returns the service node keys and values together;
+      // only immediate "serverUri=..." children are service nodes, so lock
+      // keys, subdomain keys and nested keys are not queried as nodes.
+      val prefix = childPrefix(DiscoveryPaths.makePath(null, namespace))
+      val nodes = kvClient.get(
+        ByteSequence.from(prefix.getBytes()),
+        GetOption.newBuilder().isPrefix(true).build()).get().getKvs.asScala
+        .map(kv => (kv.getKey.toString(UTF_8).stripPrefix(prefix), kv.getValue.toString(UTF_8)))
+        .filter { case (key, _) => !key.contains("/") && key.startsWith("serverUri=") }
+        .toList
+      val size = sizeOpt.getOrElse(nodes.size)
+      nodes.takeRight(size).map { case (p, instance) =>
         val (host, port) = DiscoveryClient.parseInstanceHostPort(instance)
         val attributes =
           p.split(";").map(_.split("=", 2)).filter(_.length == 2).map(kv =>
@@ -348,7 +382,15 @@ class EtcdDiscoveryClient(conf: KyuubiConf) extends DiscoveryClient {
     val timeout = conf.get(ENGINE_INIT_TIMEOUT)
     // lock to get instance sequence
     tryWithLock(s"$ns$LOCK_PATH_SUFFIX", timeout) {
-      val instances = getChildren(pathPrefix).map(_.stripPrefix(pathPrefix).toLong)
+      // Sequence suffixes are appended to pathPrefix without a "/" boundary,
+      // so this lookup intentionally uses the raw prefix and keeps only the
+      // numeric suffixes of this instance's own sequence keys.
+      val instances = kvClient.get(
+        ByteSequence.from(pathPrefix.getBytes()),
+        GetOption.newBuilder().isPrefix(true).withKeysOnly(true).build()).get().getKvs.asScala
+        .map(_.getKey.toString(UTF_8).stripPrefix(pathPrefix))
+        .filter(suffix => suffix.nonEmpty && suffix.forall(_.isDigit))
+        .map(_.toLong)
       val sequence: Long = if (instances.isEmpty) 0 else instances.max + 1
       realPath = s"$pathPrefix${"%010d".format(sequence)}"
 
