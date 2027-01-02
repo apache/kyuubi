@@ -31,7 +31,7 @@ import org.scalatest.time.SpanSugar.convertIntToGrainOfTime
 import org.apache.kyuubi._
 import org.apache.kyuubi.client.util.BatchUtils._
 import org.apache.kyuubi.config.KyuubiConf
-import org.apache.kyuubi.events.ServerEventHandlerRegister
+import org.apache.kyuubi.events.{KyuubiServerInfoEvent, ServerEventHandlerRegister}
 import org.apache.kyuubi.metrics.MetricsConf
 import org.apache.kyuubi.operation.HiveJDBCTestHelper
 import org.apache.kyuubi.operation.OperationState._
@@ -39,6 +39,7 @@ import org.apache.kyuubi.server.KyuubiServer
 import org.apache.kyuubi.service.ServiceState
 import org.apache.kyuubi.session.{KyuubiSessionManager, SessionType}
 import org.apache.kyuubi.shaded.hive.service.rpc.thrift.{TOpenSessionReq, TStatusCode}
+import org.apache.kyuubi.util.command.CommandLineUtils.REDACTION_REPLACEMENT_TEXT
 
 class ServerJsonLoggingEventHandlerSuite extends WithKyuubiServer with HiveJDBCTestHelper
   with BatchTestHelper {
@@ -255,6 +256,33 @@ class ServerJsonLoggingEventHandlerSuite extends WithKyuubiServer with HiveJDBCT
           case pattern(usr) => assert(usr == sys.env(USER))
         }
       }
+    }
+  }
+
+  test("redact sensitive values in Kyuubi server info event") {
+    val passwordKey = "kyuubi.awesome.password"
+    val passwordEnv = "AWESOME_PASSWORD"
+    val plainKey = "kyuubi.awesome.name"
+    val serverConf = KyuubiConf()
+      .set(KyuubiConf.FRONTEND_THRIFT_BINARY_BIND_PORT, 0)
+      .set(KyuubiConf.FRONTEND_REST_BIND_PORT, 0)
+      .set(passwordKey, "conf-value")
+      .set(s"${KyuubiConf.KYUUBI_ENGINE_ENV_PREFIX}.$passwordEnv", "env-value")
+      .set(plainKey, "plain-value")
+    val server = new KyuubiServer("KyuubiServerInfoRedactionTest")
+    server.initialize(serverConf)
+    server.start()
+    try {
+      val event = KyuubiServerInfoEvent(server, ServiceState.STARTED).get
+      assert(event.serverConf(passwordKey) === REDACTION_REPLACEMENT_TEXT)
+      assert(event.serverEnv(passwordEnv) === REDACTION_REPLACEMENT_TEXT)
+      assert(event.serverConf(plainKey) === "plain-value")
+      assert(!event.toJson.contains("conf-value"))
+      assert(!event.toJson.contains("env-value"))
+    } finally {
+      server.stop()
+      // stopping a server deregisters all event handlers
+      ServerEventHandlerRegister.registerEventLoggers(conf)
     }
   }
 

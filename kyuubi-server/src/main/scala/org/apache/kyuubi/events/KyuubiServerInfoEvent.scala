@@ -18,6 +18,7 @@
 package org.apache.kyuubi.events
 
 import org.apache.kyuubi.{BUILD_DATE => P_BUILD_DATE, BUILD_USER => P_BUILD_USER, REPO_URL => P_REPO_URL, _}
+import org.apache.kyuubi.config.KyuubiConf.SERVER_SECRET_REDACTION_PATTERN
 import org.apache.kyuubi.server.KyuubiServer
 import org.apache.kyuubi.service.ServiceState
 
@@ -29,8 +30,8 @@ import org.apache.kyuubi.service.ServiceState
  * @param eventTime the time when the event made
  * @param state the server states
  * @param serverIP the server ip
- * @param serverConf the server config
- * @param serverEnv the server environment
+ * @param serverConf the server config, with sensitive values redacted
+ * @param serverEnv the server environment, with sensitive values redacted
  */
 case class KyuubiServerInfoEvent private (
     serverName: String,
@@ -65,14 +66,15 @@ object KyuubiServerInfoEvent {
     server.getServiceState match {
       // Only server is started that we can log event
       case ServiceState.STARTED =>
+        val redactionPattern = Some(server.getConf.get(SERVER_SECRET_REDACTION_PATTERN))
         Some(KyuubiServerInfoEvent(
           server.getName,
           server.getStartTime,
           System.currentTimeMillis(),
           state.toString,
           server.frontendServices.head.connectionUrl,
-          server.getConf.getAll,
-          server.getConf.getEnvs))
+          Utils.redact(redactionPattern, server.getConf.getAll.toSeq).toMap,
+          Utils.redact(redactionPattern, server.getConf.getEnvs.toSeq).toMap))
       case _ => None
     }
   }
