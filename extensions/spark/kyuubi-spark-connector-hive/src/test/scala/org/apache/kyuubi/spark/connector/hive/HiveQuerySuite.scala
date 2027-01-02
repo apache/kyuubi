@@ -17,8 +17,14 @@
 
 package org.apache.kyuubi.spark.connector.hive
 
+import java.nio.file.{Files, Path}
+
+import com.google.common.base.Throwables
 import org.apache.spark.sql.{AnalysisException, Row, SparkSession}
+import org.apache.spark.sql.internal.SQLConf
 import org.apache.spark.sql.types.{DataTypes, StructField, StructType}
+
+import org.apache.kyuubi.spark.connector.hive.write.FailingCommitProtocol
 
 class HiveQuerySuite extends KyuubiHiveTest {
 
@@ -548,6 +554,61 @@ class HiveQuerySuite extends KyuubiHiveTest {
 
       spark.conf.set("spark.sql.parquet.aggregatePushdown", false)
 
+    }
+  }
+
+  private def withStagingTable(failWrite: (String, Path) => Unit): Unit = {
+    withTempDir { dir =>
+      val table = s"$catalogName.default.staging_${dir.getName.replace('-', '_')}"
+      dropTableAfter(table) {
+        spark.sql(s"CREATE TABLE $table (id INT, p INT) USING parquet " +
+          s"PARTITIONED BY (p) LOCATION '${dir.toURI}'")
+        val otherStaging = Files.createDirectory(dir.toPath.resolve(".hive-staging_other-write"))
+        val otherFile = Files.createFile(otherStaging.resolve("pending"))
+        def checkStaging(): Unit = {
+          assert(dir.list().filter(_.startsWith(".hive-staging")).toSet ==
+            Set(otherStaging.getFileName.toString))
+          assert(Files.exists(otherFile))
+        }
+
+        spark.sql(s"INSERT INTO $table VALUES (1, 1)")
+        checkStaging()
+        failWrite(table, dir.toPath)
+        checkStaging()
+        checkAnswer(spark.table(table), Seq(Row(1, 1)))
+      }
+    }
+  }
+
+  test("[KYUUBI #7946] clean staging after a writer task fails") {
+    withStagingTable { (table, _) =>
+      val error = intercept[Exception] {
+        spark.sql(s"INSERT OVERWRITE $table SELECT " +
+          "CAST(raise_error(concat('writer task failure ', id)) AS INT), 1 FROM range(1)")
+      }
+      assert(Throwables.getRootCause(error).getMessage.contains("writer task failure 0"))
+    }
+  }
+
+  test("[KYUUBI #7946] clean staging after the file commit and its rollback fail") {
+    withStagingTable { (table, _) =>
+      withSQLConf(
+        SQLConf.FILE_COMMIT_PROTOCOL_CLASS.key -> classOf[FailingCommitProtocol].getName) {
+        val error = intercept[Exception] { spark.sql(s"INSERT OVERWRITE $table VALUES (2, 1)") }
+        val commitError = Throwables.getRootCause(error)
+        assert(commitError.getMessage == "injected file commit failure")
+        assert(commitError.getSuppressed.exists(_.getMessage == "injected abort failure"))
+      }
+    }
+  }
+
+  test("[KYUUBI #7946] clean staging after Hive rejects a dynamic partition load") {
+    withStagingTable { (table, location) =>
+      // The file commit writes to staging; only Hive Load needs the final partition directory.
+      val blockedPartition = Files.createFile(location.resolve("p=2"))
+      val error = intercept[Exception] { spark.sql(s"INSERT INTO $table VALUES (2, 2)") }
+      assert(Throwables.getRootCause(error).getMessage.contains(blockedPartition.toString))
+      assert(Files.isRegularFile(blockedPartition))
     }
   }
 

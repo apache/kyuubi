@@ -36,12 +36,13 @@ import org.apache.spark.sql.hive.kyuubi.connector.HiveBridgeHelper.toSQLValue
 import org.apache.spark.sql.types.StringType
 
 import org.apache.kyuubi.spark.connector.hive.{HiveConnectorUtils, HiveTableCatalog, KyuubiHiveConnectorException}
+import org.apache.kyuubi.spark.connector.hive.write.HiveWriteHelper.HiveStagingPaths
 
 class HiveBatchWrite(
     sparkSession: SparkSession,
     table: CatalogTable,
     hiveTableCatalog: HiveTableCatalog,
-    tmpLocation: Option[Path],
+    stagingPaths: HiveStagingPaths,
     dynamicPartition: Map[String, Option[String]],
     overwrite: Boolean,
     hadoopConf: Configuration,
@@ -55,6 +56,8 @@ class HiveBatchWrite(
   }
 
   override def commit(messages: Array[WriterCommitMessage]): Unit = {
+    // If the file commit fails, Spark calls abort. Keep staging intact for the committer to use
+    // during rollback before we remove it in abort's finally block.
     fileBatchWrite.commit(messages)
 
     val results = messages.map(_.asInstanceOf[WriteTaskResult])
@@ -64,9 +67,7 @@ class HiveBatchWrite(
     try {
       commitToMetastore(writtenPaths)
     } finally {
-      // Attempt to delete the staging directory and the inclusive files. If failed, the files are
-      // expected to be dropped at the normal termination of VM since deleteOnExit is used.
-      deleteExternalTmpPath(hadoopConf)
+      deleteStagingDir()
     }
 
     // un-cache this table.
@@ -89,26 +90,27 @@ class HiveBatchWrite(
   }
 
   override def abort(messages: Array[WriterCommitMessage]): Unit = {
-    fileBatchWrite.abort(messages)
+    try {
+      fileBatchWrite.abort(messages)
+    } finally {
+      deleteStagingDir()
+    }
   }
 
   override def useCommitCoordinator(): Boolean = fileBatchWrite.useCommitCoordinator()
 
-  protected def deleteExternalTmpPath(hadoopConf: Configuration): Unit = {
-    // Attempt to delete the staging directory and the inclusive files. If failed, the files are
-    // expected to be dropped at the normal termination of VM since deleteOnExit is used.
+  private def deleteStagingDir(): Unit = {
+    val path = stagingPaths.stagingDir
     try {
-      tmpLocation.foreach { path =>
-        val fs = path.getFileSystem(hadoopConf)
-        if (fs.delete(path, true)) {
-          // If we successfully delete the staging directory, remove it from FileSystem's cache.
-          fs.cancelDeleteOnExit(path)
-        }
+      val fs = path.getFileSystem(hadoopConf)
+      // Keep deleteOnExit as a fallback unless the staging directory is already gone.
+      if (fs.delete(path, true) || !fs.exists(path)) {
+        fs.cancelDeleteOnExit(path)
+      } else {
+        logWarning(s"Unable to delete staging directory: $path")
       }
     } catch {
-      case NonFatal(e) =>
-        val stagingDir = hadoopConf.get("hive.exec.stagingdir", ".hive-staging")
-        logWarning(s"Unable to delete staging directory: $stagingDir.\n" + e)
+      case NonFatal(e) => logWarning(s"Unable to delete staging directory: $path", e)
     }
   }
 
@@ -120,7 +122,7 @@ class HiveBatchWrite(
       externalCatalog.loadTable(
         table.database,
         table.identifier.table,
-        tmpLocation.get.toString, // TODO: URI
+        stagingPaths.externalTmpPath.toString, // TODO: URI
         overwrite,
         isSrcLocal = false)
       return
@@ -190,7 +192,7 @@ class HiveBatchWrite(
     externalCatalog.loadDynamicPartitions(
       db = table.database,
       table = table.identifier.table,
-      tmpLocation.get.toString,
+      stagingPaths.externalTmpPath.toString,
       partitionSpec,
       overwrite,
       numDynamicPartitions)
