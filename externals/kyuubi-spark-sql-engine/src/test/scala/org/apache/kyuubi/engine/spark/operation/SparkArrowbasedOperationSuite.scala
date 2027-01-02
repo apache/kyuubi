@@ -119,6 +119,28 @@ class SparkArrowbasedOperationSuite extends WithSparkSQLEngine with SparkDataTyp
     }
   }
 
+  test("top-level NULL complex values stay NULL") {
+    withJdbcStatement() { statement =>
+      statement.executeQuery(
+        s"set ${KyuubiConf.ARROW_BASED_ROWSET_TIMESTAMP_AS_STRING.key}=true")
+      val resultSet = statement.executeQuery(
+        """
+          |SELECT
+          |  CAST(NULL AS ARRAY<INT>) AS arr,
+          |  CAST(NULL AS MAP<STRING, INT>) AS mp,
+          |  CAST(NULL AS STRUCT<a: INT>) AS st,
+          |  CAST(NULL AS TIMESTAMP) AS ts,
+          |  array(CAST(NULL AS INT)) AS nested
+          |""".stripMargin)
+      assert(resultSet.next())
+      (1 to 4).foreach { i =>
+        assert(resultSet.getString(i) === null)
+        assert(resultSet.wasNull())
+      }
+      assert(resultSet.getString(5) === "[null]")
+    }
+  }
+
   test("assign a new execution id for arrow-based result") {
     val listener = new SQLMetricsListener
     withJdbcStatement() { statement =>
