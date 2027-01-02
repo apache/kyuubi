@@ -243,6 +243,8 @@ class HiveExecutionContext(default.DefaultExecutionContext):
 class HiveDialect(default.DefaultDialect):
     name = 'hive'
     driver = 'thrift'
+    # Own dict so in-place mutation does not leak into DefaultDialect.colspecs.
+    colspecs = {}
     execution_ctx_cls = HiveExecutionContext
     preparer = HiveIdentifierPreparer
     statement_compiler = HiveCompiler

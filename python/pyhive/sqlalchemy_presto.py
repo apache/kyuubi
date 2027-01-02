@@ -79,6 +79,8 @@ class PrestoTypeCompiler(compiler.GenericTypeCompiler):
 class PrestoDialect(default.DefaultDialect):
     name = 'presto'
     driver = 'rest'
+    # Own dict so in-place mutation does not leak into DefaultDialect.colspecs.
+    colspecs = {}
     paramstyle = 'pyformat'
     preparer = PrestoIdentifierPreparer
     statement_compiler = PrestoCompiler
