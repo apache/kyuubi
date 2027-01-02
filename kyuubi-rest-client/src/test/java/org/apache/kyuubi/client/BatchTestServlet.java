@@ -21,6 +21,8 @@ import static org.apache.kyuubi.client.RestClientTestUtils.*;
 
 import java.io.IOException;
 import java.util.Base64;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.servlet.ServletException;
 import javax.servlet.http.HttpServlet;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -35,6 +37,9 @@ public class BatchTestServlet extends HttpServlet {
 
   private static String authSchema = BASIC_AUTH;
   private static boolean allowAnonymous;
+  private static final AtomicInteger remainingFailures = new AtomicInteger();
+  private static final AtomicInteger requestCount = new AtomicInteger();
+  private static volatile int failureStatus;
 
   public static void setAuthSchema(String schema) {
     authSchema = schema;
@@ -42,6 +47,28 @@ public class BatchTestServlet extends HttpServlet {
 
   public static void allowAnonymous(boolean flag) {
     allowAnonymous = flag;
+  }
+
+  /** Answer the next {@code times} requests with {@code status}, and restart the request count. */
+  public static void failNextRequests(int times, int status) {
+    failureStatus = status;
+    remainingFailures.set(times);
+    requestCount.set(0);
+  }
+
+  public static int getRequestCount() {
+    return requestCount.get();
+  }
+
+  @Override
+  protected void service(HttpServletRequest req, HttpServletResponse resp)
+      throws ServletException, IOException {
+    requestCount.incrementAndGet();
+    if (remainingFailures.getAndUpdate(times -> Math.max(times - 1, 0)) > 0) {
+      resp.setStatus(failureStatus);
+      return;
+    }
+    super.service(req, resp);
   }
 
   @Override
