@@ -59,7 +59,7 @@ case class HiveWrite(
 
   private val hiveTable = HiveClientImpl.toHiveTable(table)
 
-  private val hadoopConf = hiveTableCatalog.hadoopConfiguration()
+  private val hadoopConf = new Configuration(hiveTableCatalog.hadoopConfiguration())
 
   private val externalCatalog = hiveTableCatalog.externalCatalog
 
