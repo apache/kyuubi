@@ -21,6 +21,9 @@ set -o pipefail
 set -e
 set -x
 
+# Keep permissions inside generated JARs and archives independent of the caller's umask.
+umask 022
+
 SKIP_GPG=${SKIP_GPG:-false}
 RELEASE_VERSION=${RELEASE_VERSION:?"RELEASE_VERSION is required"}
 
@@ -37,12 +40,23 @@ All other inputs are environment variables:
 
 RELEASE_VERSION - Release version, must match pom.xml (e.g. 1.7.0)
 SKIP_GPG        - (optional) Default false
+SOURCE_DATE_EPOCH - (optional) Build timestamp; defaults to the HEAD commit time
 EOF
   exit 1
 }
 
 KYUUBI_DIR="$(cd "$(dirname "$0")"/../..; pwd)"
 RELEASE_DIR="${KYUUBI_DIR}/work/release"
+
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+  SOURCE_DATE_EPOCH="$(git -C "${KYUUBI_DIR}" log -1 --format=%ct 2>/dev/null || true)"
+fi
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+  echo "SOURCE_DATE_EPOCH is not set and could not be derived from git" >&2
+  exit 1
+fi
+export SOURCE_DATE_EPOCH
+export TZ=UTC
 
 SHASUM="sha512sum"
 if [ "$(uname)" == "Darwin" ]; then
@@ -58,7 +72,8 @@ package_source() {
 
   echo "Creating source release tarball ${SRC_TGZ_FILE}"
 
-  git archive --prefix="apache-kyuubi-${RELEASE_VERSION}-source/" -o "${SRC_TGZ}" HEAD
+  git -C "${KYUUBI_DIR}" archive --format=tar \
+    --prefix="apache-kyuubi-${RELEASE_VERSION}-source/" HEAD | gzip -n -9 > "${SRC_TGZ}"
 
   if [ "$SKIP_GPG" == "false" ] ; then
     gpg --armor --detach-sig "${SRC_TGZ}"

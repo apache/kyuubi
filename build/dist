@@ -28,6 +28,9 @@ set -o pipefail
 set -e
 set -x
 
+# Keep permissions inside generated JARs and archives independent of the caller's umask.
+umask 022
+
 KYUUBI_HOME="$(cd "`dirname "$0"`/.."; pwd)"
 DISTDIR="$KYUUBI_HOME/dist"
 MAKE_TGZ=false
@@ -37,6 +40,22 @@ SPARK_PROVIDED=false
 HIVE_PROVIDED=false
 NAME=none
 MVN="$KYUUBI_HOME/build/mvn"
+
+# Reproducible builds: use the commit time unless the caller provides a timestamp.
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+  SOURCE_DATE_EPOCH="$(git -C "$KYUUBI_HOME" log -1 --format=%ct 2>/dev/null || true)"
+fi
+if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+  # Minimum timestamp accepted by JAR/ZIP tools (1980-01-01T00:00:02Z).
+  SOURCE_DATE_EPOCH=315532802
+fi
+export SOURCE_DATE_EPOCH
+export TZ=UTC
+if date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ >/dev/null 2>&1; then
+  PROJECT_BUILD_OUTPUT_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
+else
+  PROJECT_BUILD_OUTPUT_TIMESTAMP="$(date -u -r "${SOURCE_DATE_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)"
+fi
 
 function usage {
   set +x
@@ -139,7 +158,7 @@ export JAVA_HOME="$JAVA_HOME"
 echo "JAVA_HOME is set to $JAVA_HOME"
 
 if [[ $(command -v git) ]]; then
-    GITREV=$(git rev-parse --short HEAD 2>/dev/null || :)
+    GITREV=$(git -C "$KYUUBI_HOME" rev-parse HEAD 2>/dev/null || :)
     if [[ ! -z "$GITREV" ]]; then
         GITREVSTRING="(git revision $GITREV)"
     fi
@@ -163,7 +182,7 @@ VERSION=$("$MVN" help:evaluate -Dexpression=project.version $@ 2>/dev/null\
     | tail -n 1)
 
 # shellcheck disable=SC2068
-JAVA_VERSION=$("$MVN" help:evaluate -Dexpression=java.version $@ 2>/dev/null\
+JAVA_VERSION=$("$MVN" help:evaluate -Dexpression=java.specification.version $@ 2>/dev/null\
     | grep -v "INFO"\
     | grep -v "WARNING"\
     | tail -n 1)
@@ -215,7 +234,7 @@ else
   echo "Making distribution for Kyuubi $VERSION in '$DISTDIR'..."
 fi
 
-MVN_DIST_OPT="-DskipTests -Dmaven.source.skip"
+MVN_DIST_OPT="-DskipTests -Dmaven.source.skip -Dproject.build.outputTimestamp=${PROJECT_BUILD_OUTPUT_TIMESTAMP}"
 
 if [[ "$ENABLE_WEBUI" == "true" ]]; then
   MVN_DIST_OPT="$MVN_DIST_OPT -Pweb-ui"
@@ -427,11 +446,22 @@ if [[ "$MAKE_TGZ" == "true" ]]; then
   TARDIR="$KYUUBI_HOME/$TARDIR_NAME"
   rm -rf "$TARDIR"
   cp -R "$DISTDIR" "$TARDIR"
-  TAR="tar"
-  if [ "$(uname -s)" = "Darwin" ]; then
-    TAR="tar --no-mac-metadata --no-xattrs --no-fflags"
+  if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+    TAR_BIN="tar"
+  elif command -v gtar >/dev/null 2>&1 && gtar --version 2>/dev/null | grep -q 'GNU tar'; then
+    TAR_BIN="gtar"
+  else
+    echo "Error: GNU tar (tar or gtar) is required to create reproducible release archives." >&2
+    rm -rf "$TARDIR"
+    exit 1
   fi
-  $TAR -czf "$TARDIR_NAME.tgz" -C "$KYUUBI_HOME" "$TARDIR_NAME"
+  LC_ALL=C "$TAR_BIN" \
+    --sort=name \
+    --mtime="@${SOURCE_DATE_EPOCH}" \
+    --owner=0 --group=0 --numeric-owner \
+    --mode='a=rX,u+w' \
+    --pax-option='exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime' \
+    -cf - -C "$KYUUBI_HOME" "$TARDIR_NAME" | gzip -n -9 > "$TARDIR_NAME.tgz"
   rm -rf "$TARDIR"
   echo "The Kyuubi tarball $TARDIR_NAME.tgz is successfully generated in $KYUUBI_HOME."
 fi

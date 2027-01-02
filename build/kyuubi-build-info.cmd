@@ -33,20 +33,17 @@ echo kyuubi_hive_version=%~6
 echo kyuubi_hadoop_version=%~7
 echo kyuubi_flink_version=%~8
 echo kyuubi_trino_version=%~9
-echo user=%username%
+rem Keep the build metadata deterministic so the properties file is reproducible.
+echo user=^<unknown^>
 
 FOR /F %%i IN ('git rev-parse HEAD') DO SET "revision=%%i"
 FOR /F "delims=" %%i IN ('git show -s --format^=%%ci HEAD') DO SET "revision_time=%%i"
 FOR /F %%i IN ('git rev-parse --abbrev-ref HEAD') DO SET "branch=%%i"
-FOR /F %%i IN ('git config --get remote.origin.url') DO SET "url=%%i"
-
-FOR /f %%i IN ('date /t') DO SET current_date=%%i
-FOR /f %%i IN ("%TIME%") DO SET current_time=%%i
-set date=%current_date%_%current_time%
+FOR /F "delims=" %%i IN ('git show -s --format^=%%cI HEAD') DO SET "date=%%i"
 
 echo revision=%revision%
 echo revision_time=%revision_time%
 echo branch=%branch%
 echo date=%date%
-echo url=%url%
+echo url=https://github.com/apache/kyuubi
 GOTO:EOF
