@@ -60,12 +60,14 @@ class FetchOrcStatement(spark: SparkSession) {
       AttributeReference(f.name, f.dataType, f.nullable, f.metadata)())
     val unsafeProjection = GenerateUnsafeProjection.generate(fullSchema, fullSchema)
     val deserializer = new OrcDeserializer(orcSchema, colId)
-    orcIter = new OrcFileIterator(list)
-    val iterRow = orcIter.map(value =>
-      unsafeProjection(deserializer.deserialize(value)))
-      .map(value => toRowConverter(value))
     new IterableFetchIterator[Row](new Iterable[Row] {
-      override def iterator: Iterator[Row] = iterRow
+      // a rewind asks for a new iterator, which has to read the files from the start again
+      override def iterator: Iterator[Row] = {
+        Option(orcIter).foreach(_.close())
+        orcIter = new OrcFileIterator(list)
+        orcIter.map(value => unsafeProjection(deserializer.deserialize(value)))
+          .map(value => toRowConverter(value))
+      }
     })
   }
 
