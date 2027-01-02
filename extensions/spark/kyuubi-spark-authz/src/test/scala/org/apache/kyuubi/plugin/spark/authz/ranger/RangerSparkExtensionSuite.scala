@@ -573,6 +573,130 @@ abstract class RangerSparkExtensionSuite extends KyuubiFunSuite
       assert(e.getMessage === errorMessage("_any", "default/function1", denyUser))
     }
   }
+
+  // Force a shuffle join and a runtime bloom filter regardless of the table size.
+  private def withRuntimeBloomFilter(f: => Unit): Unit = {
+    val confs = Map(
+      "spark.sql.autoBroadcastJoinThreshold" -> "-1",
+      "spark.sql.optimizer.runtime.bloomFilter.enabled" -> "true",
+      "spark.sql.optimizer.runtime.bloomFilter.applicationSideScanSizeThreshold" -> "1")
+    try {
+      confs.foreach { case (k, v) => spark.conf.set(k, v) }
+      f
+    } finally {
+      confs.keys.foreach(spark.conf.unset)
+    }
+  }
+
+  private def runtimeBloomFilterCount(query: String): Int = {
+    "might_contain".r.findAllIn(sql(query).queryExecution.optimizedPlan.toString).size
+  }
+
+  test("permanent views with runtime bloom filters should not be optimized twice") {
+    val fact = s"$defaultDb.pvm_bloom_fact"
+    val dim = s"$defaultDb.pvm_bloom_dim"
+    val filteredView = s"$defaultDb.pvm_bloom_filtered_view"
+    val unionView = s"$defaultDb.pvm_bloom_union_view"
+    val filteredQuery = s"SELECT k1, k2 FROM $dim WHERE cur = 'USD'"
+    val unionQuery = s"$filteredQuery UNION ALL SELECT k1, k2 FROM $dim"
+
+    def joinQuery(filtered: String, union: String): String =
+      s"""
+         |SELECT t.k1, t.amt
+         |FROM $fact t
+         |JOIN $filtered x ON t.k2 = x.k2
+         |LEFT JOIN $union y ON t.k1 = y.k1 AND t.k2 = y.k2
+         |WHERE t.amt > 0
+         |""".stripMargin
+
+    withCleanTmpResources(Seq(
+      (filteredView, "view"),
+      (unionView, "view"),
+      (fact, "table"),
+      (dim, "table"))) {
+      doAs(admin) {
+        sql(s"CREATE TABLE $fact (k1 INT, k2 INT, amt INT) USING parquet")
+        sql(s"INSERT INTO $fact VALUES (1, 1, 10), (2, 2, 20), (3, 3, 30)")
+        sql(s"CREATE TABLE $dim (k1 INT, k2 INT, cur STRING) USING parquet")
+        sql(s"INSERT INTO $dim VALUES (1, 1, 'USD'), (2, 2, 'KRW')")
+        sql(s"CREATE VIEW $filteredView AS $filteredQuery")
+        sql(s"CREATE VIEW $unionView AS $unionQuery")
+
+        withRuntimeBloomFilter {
+          val query = joinQuery(filteredView, unionView)
+          val expected = runtimeBloomFilterCount(joinQuery(s"($filteredQuery)", s"($unionQuery)"))
+          assert(expected > 0)
+          assert(runtimeBloomFilterCount(query) === expected)
+          assert(sql(query).collect().toSeq === Seq(Row(1, 10), Row(1, 10)))
+        }
+      }
+    }
+  }
+
+  // A query that gets several runtime bloom filters while reading a single table.
+  private def bloomFilterQuery(source: String): String =
+    s"""
+       |SELECT t.k1, t.k2
+       |FROM $source t
+       |JOIN (SELECT k2 FROM $source WHERE cur = 'USD') x ON t.k2 = x.k2
+       |LEFT JOIN (
+       |  SELECT k1, k2 FROM $source WHERE cur = 'USD'
+       |  UNION ALL
+       |  SELECT k1, k2 FROM $source
+       |) y ON t.k1 = y.k1 AND t.k2 = y.k2
+       |WHERE t.k1 > 0
+       |""".stripMargin
+
+  test("permanent view with runtime bloom filters only requires the view's privilege") {
+    val source = s"$defaultDb.pvm_bloom_source"
+    val permView = s"$defaultDb.perm_view"
+
+    withCleanTmpResources(Seq((permView, "view"), (source, "table"))) {
+      doAs(admin) {
+        sql(s"CREATE TABLE $source (k1 INT, k2 INT, cur STRING) USING parquet")
+        sql(s"INSERT INTO $source VALUES (1, 1, 'USD'), (2, 2, 'KRW')")
+        sql(s"CREATE VIEW $permView AS ${bloomFilterQuery(source)}")
+      }
+
+      withRuntimeBloomFilter {
+        val query = s"SELECT k1, k2 FROM $permView"
+        val expected = doAs(admin, runtimeBloomFilterCount(bloomFilterQuery(source)))
+        assert(expected > 0)
+        assert(doAs(permViewOnlyUser, runtimeBloomFilterCount(query)) === expected)
+        checkAnswer(permViewOnlyUser, query, Seq(Row(1, 1), Row(1, 1)))
+        val e = intercept[AccessControlException](doAs(denyUser, sql(query).collect()))
+        assert(e.getMessage.contains("on [default/perm_view/"))
+      }
+    }
+  }
+
+  test("subqueries of a permanent view with runtime bloom filters should be fully optimized") {
+    val source = s"$defaultDb.pvm_bloom_source"
+    val view = s"$defaultDb.pvm_bloom_subquery_view"
+    // EXISTS can not be planned unless a batch after operator optimization rewrites it.
+    val viewQuery =
+      s"""
+         |${bloomFilterQuery(source)} AND t.k2 <= (
+         |  SELECT max(a.k2) FROM $source a
+         |  WHERE EXISTS (SELECT 1 FROM $source b WHERE a.k1 = b.k1))
+         |""".stripMargin
+
+    withCleanTmpResources(Seq((view, "view"), (source, "table"))) {
+      doAs(admin) {
+        sql(s"CREATE TABLE $source (k1 INT, k2 INT, cur STRING) USING parquet")
+        sql(s"INSERT INTO $source VALUES (1, 1, 'USD'), (2, 2, 'KRW')")
+        sql(s"CREATE VIEW $view AS $viewQuery")
+
+        withRuntimeBloomFilter {
+          val query = s"SELECT k1, k2 FROM $view"
+          val expected = runtimeBloomFilterCount(viewQuery)
+          assert(expected > 0)
+          assert(runtimeBloomFilterCount(query) === expected)
+          assert(sql(query).collect().toSeq === Seq(Row(1, 1), Row(1, 1)))
+        }
+      }
+    }
+  }
 }
 
 class InMemoryCatalogRangerSparkExtensionSuite extends RangerSparkExtensionSuite {

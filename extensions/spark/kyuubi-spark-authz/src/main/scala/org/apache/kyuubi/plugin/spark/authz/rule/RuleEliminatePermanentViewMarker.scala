@@ -19,8 +19,9 @@ package org.apache.kyuubi.plugin.spark.authz.rule
 
 import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.expressions.SubqueryExpression
-import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan
+import org.apache.spark.sql.catalyst.plans.logical.{LogicalPlan, Subquery}
 import org.apache.spark.sql.catalyst.rules.Rule
+import org.apache.spark.sql.execution.SparkOptimizer
 
 import org.apache.kyuubi.plugin.spark.authz.rule.permanentview.PermanentViewMarker
 
@@ -53,10 +54,36 @@ case class RuleEliminatePermanentViewMarker(sparkSession: SparkSession) extends 
     }
     if (matched) {
       Authorization.markAllNodesAuthChecked(eliminatedPVM)
-      val optimized = sparkSession.sessionState.optimizer.execute(eliminatedPVM)
+      val optimized = new PermanentViewOptimizer(sparkSession).execute(eliminatedPVM)
       Authorization.markAllNodesAuthChecked(optimized)
     } else {
       eliminatedPVM
     }
+  }
+}
+
+/**
+ * [[PermanentViewMarker]] is a leaf node, so when it is eliminated the view's plan has not been
+ * through the batches that precede operator optimization, e.g. `EliminateView` and `InlineCTE`.
+ * This optimizer makes up for them and stops after operator optimization. The later batches run
+ * only in the enclosing optimizer, because some of them, e.g. `MergeScalarSubqueries`, can not be
+ * applied twice.
+ */
+private class PermanentViewOptimizer(sparkSession: SparkSession)
+  extends SparkOptimizer(
+    sparkSession.sessionState.catalogManager,
+    sparkSession.sessionState.catalog,
+    sparkSession.sessionState.experimentalMethods) {
+
+  override def defaultBatches: Seq[Batch] = {
+    val batches = super.defaultBatches
+    batches.take(batches.lastIndexWhere(_.name.startsWith("Operator Optimization")) + 1)
+  }
+
+  // `OptimizeSubqueries` calls this for each subquery expression. The enclosing optimizer does not
+  // visit the subqueries of a view again, so they need all the batches here.
+  override def execute(plan: LogicalPlan): LogicalPlan = plan match {
+    case subquery: Subquery => sparkSession.sessionState.optimizer.execute(subquery)
+    case other => super.execute(other)
   }
 }
