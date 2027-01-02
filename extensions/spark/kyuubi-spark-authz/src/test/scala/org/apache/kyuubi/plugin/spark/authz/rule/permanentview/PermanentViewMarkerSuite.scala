@@ -20,7 +20,7 @@ package org.apache.kyuubi.plugin.spark.authz.rule.permanentview
 import org.apache.spark.sql.catalyst.TableIdentifier
 import org.apache.spark.sql.catalyst.catalog.{CatalogStorageFormat, CatalogTable, CatalogTableType}
 import org.apache.spark.sql.catalyst.dsl.expressions._
-import org.apache.spark.sql.catalyst.plans.logical.{LocalRelation, LogicalPlan, Project, View}
+import org.apache.spark.sql.catalyst.plans.logical.{Distinct, LocalRelation, LogicalPlan, Project, View}
 import org.apache.spark.sql.types.StructType
 
 import org.apache.kyuubi.KyuubiFunSuite
@@ -69,5 +69,14 @@ class PermanentViewMarkerSuite extends KyuubiFunSuite {
     val subqueryPlan: LogicalPlan = Project(relation.output, relation)
     val marker = PermanentViewMarker(subqueryPlan, desc)
     assert(marker.newInstance().canonicalized == marker.canonicalized)
+  }
+
+  test("canonicalization keeps a new instance Project that is not directly under a marker") {
+    // Spark may copy tree node tags between plans, so the tag alone does not prove that a Project
+    // was added by newInstance(). Dropping a Project of the view body would change the cache key.
+    val marker = newMarker()
+    val project = marker.newInstance().asInstanceOf[PermanentViewMarker].child
+    val plan = Distinct(project)
+    assert(PermanentViewMarker(plan, marker.catalogTable).canonicalized == plan.canonicalized)
   }
 }
