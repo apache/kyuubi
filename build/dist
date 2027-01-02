@@ -40,6 +40,7 @@ SPARK_PROVIDED=false
 HIVE_PROVIDED=false
 NAME=none
 MVN="$KYUUBI_HOME/build/mvn"
+TAR_BIN=""
 
 # Reproducible builds: use the commit time unless the caller provides a timestamp.
 if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
@@ -125,6 +126,17 @@ while (( "$#" )); do
   esac
   shift
 done
+
+if [[ "$MAKE_TGZ" == "true" ]]; then
+  if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+    TAR_BIN="tar"
+  elif command -v gtar >/dev/null 2>&1 && gtar --version 2>/dev/null | grep -q 'GNU tar'; then
+    TAR_BIN="gtar"
+  else
+    echo "Error: GNU tar (tar or gtar) is required to create reproducible release archives." >&2
+    exit 1
+  fi
+fi
 
 # Setup java
 if [[ -z "$JAVA_HOME" ]]; then
@@ -446,15 +458,6 @@ if [[ "$MAKE_TGZ" == "true" ]]; then
   TARDIR="$KYUUBI_HOME/$TARDIR_NAME"
   rm -rf "$TARDIR"
   cp -R "$DISTDIR" "$TARDIR"
-  if tar --version 2>/dev/null | grep -q 'GNU tar'; then
-    TAR_BIN="tar"
-  elif command -v gtar >/dev/null 2>&1 && gtar --version 2>/dev/null | grep -q 'GNU tar'; then
-    TAR_BIN="gtar"
-  else
-    echo "Error: GNU tar (tar or gtar) is required to create reproducible release archives." >&2
-    rm -rf "$TARDIR"
-    exit 1
-  fi
   LC_ALL=C "$TAR_BIN" \
     --sort=name \
     --mtime="@${SOURCE_DATE_EPOCH}" \

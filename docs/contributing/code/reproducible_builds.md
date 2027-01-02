@@ -42,7 +42,8 @@ the Maven plugins:
   after this normalization.
 - `kyuubi-version-info.properties` records the commit revision and timestamp, the Java specification
   version and fixed `user`, `url` and `branch` values, so it does not depend on the local checkout
-  or JDK patch release.
+  or JDK patch release. If `.git` is unavailable, the revision is `<unknown>` and the date fields
+  fall back to `SOURCE_DATE_EPOCH` (or the 1980 placeholder).
 
 Release builds must use the same toolchain as the reference build:
 
