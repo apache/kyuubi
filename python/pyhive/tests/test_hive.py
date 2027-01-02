@@ -22,6 +22,7 @@ import pytest
 import thrift.transport.TSocket
 import thrift.transport.TTransport
 import thrift_sasl
+from thrift.Thrift import TApplicationException
 from thrift.transport.TTransport import TTransportException
 
 from TCLIService import ttypes
@@ -316,6 +317,36 @@ class TestHive(unittest.TestCase, DBAPITestCase):
                 # Use the same query pattern as other tests
                 cursor.execute('SELECT 1 FROM one_row')
                 self.assertEqual(cursor.fetchall(), [(1,)])
+
+
+@pytest.mark.parametrize('use_context_manager', [False, True], ids=['close', 'with'])
+@pytest.mark.parametrize('error', [
+    TApplicationException(message='CloseSession failed'),
+    TTransportException(type=TTransportException.TIMED_OUT, message='CloseSession timed out'),
+], ids=['application_error', 'timeout'])
+def test_close_releases_transport_when_close_session_raises(use_context_manager, error):
+    client_socket, peer_socket = socket.socketpair()
+    with client_socket, peer_socket:
+        thrift_socket = thrift.transport.TSocket.TSocket()
+        thrift_socket.setHandle(client_socket)
+        transport = thrift.transport.TTransport.TBufferedTransport(thrift_socket)
+
+        # Bypass the session handshake while keeping a real transport and socket.
+        connection = hive.Connection.__new__(hive.Connection)
+        connection._transport = transport
+        connection._sessionHandle = ttypes.TSessionHandle()
+        connection._client = mock.Mock()
+        connection._client.CloseSession.side_effect = error
+
+        with pytest.raises(type(error)) as raised:
+            if use_context_manager:
+                with connection:
+                    pass
+            else:
+                connection.close()
+
+        assert raised.value is error
+        assert (client_socket.fileno(), transport.isOpen()) == (-1, False)
 
 
 def _restart_hs2():
