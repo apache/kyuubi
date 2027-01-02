@@ -88,6 +88,32 @@ class SparkBatchProcessBuilder(
   }
 
   /**
+   * The cluster manager of the batch, which is also taken from the in-cluster Kubernetes
+   * environment when `spark.master` is not configured, see `completeMasterUrl`. Otherwise,
+   * `appMgrInfo` and the Kubernetes specific options would not recognize a batch which is
+   * submitted to Kubernetes with the completed `spark.master`.
+   */
+  override def clusterManager(): Option[String] = {
+    super.clusterManager().orElse(kubernetesMasterUrlFromEnv())
+  }
+
+  /**
+   * Unlike the engines, the batch conf which builds the `spark-submit` command is separated
+   * from `conf`. `clusterManager` already falls back to the Kubernetes environment, so the
+   * completion is guarded by the master which is explicitly configured by the batch.
+   */
+  override protected def completeMasterUrl(conf: KyuubiConf): Unit = {
+    try {
+      if (super.clusterManager().isEmpty) {
+        kubernetesMasterUrlFromEnv().foreach(conf.set(MASTER_KEY, _))
+      }
+    } catch {
+      case e: Exception =>
+        warn("Failed when setting up spark.master with kubernetes environment automatically.", e)
+    }
+  }
+
+  /**
    * Batch job submission relies on tracking a dedicated Spark driver pod on Kubernetes
    * (tagged with `kyuubi-unique-tag`) to report status, fetch logs, and support kill.
    * When `spark.submit.deployMode` is not `cluster` (either explicitly set to `client`,
@@ -98,16 +124,15 @@ class SparkBatchProcessBuilder(
    * the batch driver also loses resource isolation from the Kyuubi server process.
    *
    * `spark.master` is also taken from the in-cluster Kubernetes environment when it is not
-   * configured, see `completeMasterUrl`, which only runs while the submit command is built,
-   * after this validation. The same fallback is applied here so that such submissions are
-   * validated as well.
+   * configured, which `clusterManager` takes into account, so such submissions are validated
+   * as well.
    *
    * Fail fast with a clear, actionable error instead of silently attempting an
    * unsupported submission mode.
    */
   override def validateConf(): Unit = {
     super.validateConf()
-    val effectiveMaster = clusterManager().orElse(kubernetesMasterUrlFromEnv())
+    val effectiveMaster = clusterManager()
     val isK8sMaster = effectiveMaster.exists(_.toLowerCase(Locale.ROOT).startsWith("k8s"))
     // `isClusterMode` is not used here as it is always false without a configured master
     val isClusterDeployMode = deployMode().exists(_.equalsIgnoreCase("cluster"))

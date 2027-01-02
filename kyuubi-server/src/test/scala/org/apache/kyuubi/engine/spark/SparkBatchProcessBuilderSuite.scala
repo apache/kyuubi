@@ -81,15 +81,19 @@ class SparkBatchProcessBuilderSuite extends KyuubiFunSuite {
 
   // `spark.master` is absent from the conf and completed from the in-cluster Kubernetes
   // environment only while the submit command is built, so the environment is injected here.
-  private class EnvAwareBatchProcessBuilder(conf: KyuubiConf, env: Map[String, String])
+  private class EnvAwareBatchProcessBuilder(
+      conf: KyuubiConf,
+      env: Map[String, String],
+      batchConf: Map[String, String] = Map.empty,
+      batchId: String = UUID.randomUUID().toString)
     extends SparkBatchProcessBuilder(
       "kyuubi",
       conf,
-      UUID.randomUUID().toString,
+      batchId,
       "test",
       Some("test"),
       "test",
-      Map.empty,
+      batchConf,
       Seq.empty,
       None) {
     override private[spark] def kubernetesEnv: Map[String, String] = env
@@ -99,8 +103,15 @@ class SparkBatchProcessBuilderSuite extends KyuubiFunSuite {
 
   private def newBuilderWithEnv(
       conf: KyuubiConf,
-      env: Map[String, String]): EnvAwareBatchProcessBuilder = {
-    new EnvAwareBatchProcessBuilder(conf, env)
+      env: Map[String, String],
+      batchConf: Map[String, String] = Map.empty,
+      batchId: String = UUID.randomUUID().toString): EnvAwareBatchProcessBuilder = {
+    new EnvAwareBatchProcessBuilder(conf, env, batchConf, batchId)
+  }
+
+  private def submitConfs(builder: SparkBatchProcessBuilder): Set[String] = {
+    val args = builder.commands.toSeq
+    args.zip(args.drop(1)).collect { case ("--conf", kv) => kv }.toSet
   }
 
   private val inClusterEnv = Map(
@@ -198,5 +209,80 @@ class SparkBatchProcessBuilderSuite extends KyuubiFunSuite {
     val commands1 = builder1.toString.split(' ')
     val toady = DateTimeFormatter.ofPattern("yyyyMMdd").format(LocalDate.now())
     assert(commands1.contains(s"spark.kubernetes.file.upload.path=hdfs:///spark-upload-$toady"))
+  }
+
+  test("the cluster manager of a batch is completed from the k8s env only when not configured") {
+    val clusterMode = Map("spark.submit.deployMode" -> "cluster")
+    assert(newBuilderWithEnv(KyuubiConf(false), inClusterEnv, clusterMode).clusterManager() ===
+      Some("k8s://https://kubernetes.default.svc:443"))
+    assert(newBuilderWithEnv(KyuubiConf(false), Map.empty, clusterMode).clusterManager().isEmpty)
+
+    // the master of the batch takes precedence, from the batch conf or the session conf
+    val fromBatch = clusterMode + ("spark.master" -> "k8s://https://batch:443")
+    assert(newBuilderWithEnv(KyuubiConf(false), inClusterEnv, fromBatch).clusterManager() ===
+      Some("k8s://https://batch:443"))
+    val sessionConf = KyuubiConf(false).set("spark.master", "yarn")
+    assert(newBuilderWithEnv(sessionConf, inClusterEnv, clusterMode).clusterManager() ===
+      Some("yarn"))
+  }
+
+  test("a batch without spark.master in a pod is handled by the kubernetes application manager") {
+    val batchConf = Map("spark.submit.deployMode" -> "cluster")
+    val withoutMaster = newBuilderWithEnv(KyuubiConf(false), inClusterEnv, batchConf)
+    val withMaster = newBuilderWithEnv(
+      KyuubiConf(false),
+      inClusterEnv,
+      batchConf + ("spark.master" -> "k8s://https://kubernetes.default.svc:443"))
+    assert(withoutMaster.appMgrInfo().resourceManager ===
+      Some("k8s://https://kubernetes.default.svc:443"))
+    assert(withoutMaster.appMgrInfo() === withMaster.appMgrInfo())
+  }
+
+  test("a batch without spark.master in a pod gets the same options as with the master") {
+    val batchConf = Map(
+      "spark.submit.deployMode" -> "cluster",
+      "spark.app.name" -> "test-app",
+      "spark.kubernetes.namespace" -> "test-ns")
+    val masterUrl = "k8s://https://kubernetes.default.svc:443"
+    // the same batch id, which is part of the pod names and the unique tag
+    val batchId = "test-batch-id"
+    val withoutMaster = submitConfs(
+      newBuilderWithEnv(KyuubiConf(false), inClusterEnv, batchConf, batchId))
+    val withMaster = submitConfs(newBuilderWithEnv(
+      KyuubiConf(false),
+      inClusterEnv,
+      batchConf + ("spark.master" -> masterUrl),
+      batchId))
+    // the master is still passed to spark-submit
+    assert(withoutMaster.contains(s"spark.master=$masterUrl"))
+    // the log path contains an index which differs between the builders
+    def withoutLogPath(confs: Set[String]): Set[String] =
+      confs.filterNot(_.startsWith("spark.kyuubi.engine.engineLog.path="))
+    assert(withoutLogPath(withoutMaster) === withoutLogPath(withMaster))
+    // options which are only added for Kubernetes
+    assert(
+      withoutMaster.contains(s"spark.kubernetes.driver.pod.name=kyuubi-test-app-$batchId-driver"))
+    assert(
+      withoutMaster.contains(s"spark.kubernetes.executor.podNamePrefix=kyuubi-test-app-$batchId"))
+    assert(withoutMaster.contains("spark.kubernetes.submission.waitAppCompletion=true"))
+    assert(!withoutMaster.exists(_.startsWith("spark.yarn.tags=")))
+  }
+
+  test("a batch with spark.master given by the client does not use the k8s env") {
+    val batchConf = Map(
+      "spark.submit.deployMode" -> "cluster",
+      "spark.master" -> "k8s://https://client-given:443")
+    val builder = newBuilderWithEnv(KyuubiConf(false), inClusterEnv, batchConf)
+    assert(builder.appMgrInfo().resourceManager === Some("k8s://https://client-given:443"))
+    val masters = submitConfs(builder).filter(_.startsWith("spark.master="))
+    assert(masters === Set("spark.master=k8s://https://client-given:443"))
+  }
+
+  test("a batch without spark.master outside a pod is not recognized as a k8s application") {
+    val batchConf = Map("spark.submit.deployMode" -> "cluster")
+    val builder = newBuilderWithEnv(KyuubiConf(false), Map.empty, batchConf)
+    assert(builder.appMgrInfo().resourceManager.isEmpty)
+    assert(!submitConfs(builder).exists(_.startsWith("spark.master=")))
+    assert(!submitConfs(builder).exists(_.startsWith("spark.kubernetes.driver.pod.name=")))
   }
 }
