@@ -219,41 +219,20 @@ All supported share levels can be used together in a single Kyuubi server or clu
 
 ## Related Configurations
 
-- kyuubi.engine.share.level(kyuubi.session.engine.share.level)
-  - Default: USER
-  - Candidates: USER, CONNECTION, GROUP, SERVER_LOCAL, SERVER
-  - Meaning: The base level for how an engine is created, cached and shared to sessions.
-  - Usage: It can be set both in the server configuration file and also connection URL. The latter has higher priority.
-- kyuubi.session.engine.idle.timeout
-  - Default: PT30M (30 min)
-  - Candidates: a proper timeout
-  - Meaning: Time to live since engine becomes idle
-  - Usage: It can be set both in the server configuration file and also connection URL. The latter has higher priority.
-- kyuubi.engine.share.level.subdomain(kyuubi.engine.share.level.sub.domain)
-  - Default: <none>
-  - Candidates: a valid zookeeper a child node
-  - Meaning: Add a subdomain under the base level to make further isolation for engines
-  - Usage: It can be set both in the server configuration file and also connection URL. The latter has higher priority.
-- kyuubi.engine.pool.size
-  - Default: -1
-  - Candidates: a positive integer
-  - Meaning: The number of engine pools
-  - Usage: It can be set both in the server configuration file and also connection URL. The latter has higher priority.
-- kyuubi.engine.pool.name
-  - Default: engine-pool
-  - Candidates: a valid name
-  - Meaning: The name of the engine pool
-  - Usage: It can be set both in the server configuration file and also connection URL. The latter has higher priority.
-- kyuubi.engine.pool.selectPolicy
-  - Default: RANDOM
-  - Candidates: RANDOM, POLLING
-  - Meaning: The selection policy of the engine pool
-  - Usage: It can be set both in the server configuration file and also connection URL. The latter has higher priority.
-- kyuubi.engine.pool.size.threshold
-  - Default: 9
-  - Candidates: a positive integer
-  - Meaning: The threshold of the engine pool size
-  - Usage: It can be set only in the server configuration file.
+The following configurations control how engines are shared and how long idle engines are kept:
+
+- `kyuubi.engine.share.level`
+- `kyuubi.engine.share.level.subdomain`
+- `kyuubi.engine.pool.size`
+- `kyuubi.engine.pool.size.threshold`
+- `kyuubi.engine.pool.name`
+- `kyuubi.engine.pool.selectPolicy`
+- `kyuubi.session.engine.idle.timeout`
+
+They are described in [Engine Configurations](../configuration/settings.md#engine) and [Session Configurations](../configuration/settings.md#session).
+
+These configurations can be set in the server configuration file or in the connection URL, which takes precedence.
+The only exception is `kyuubi.engine.pool.size.threshold`, which can be set only in the server configuration file.
 
 ## Conclusion
 

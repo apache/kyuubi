@@ -47,14 +47,5 @@ Custom implementations of `EngineSecuritySecretProvider` are also supported for 
 
 ## Configurations
 
-|                           Key                            |       Default        |                                                       Meaning                                                        |   Type   | Since  |
-|----------------------------------------------------------|----------------------|----------------------------------------------------------------------------------------------------------------------|----------|--------|
-| `kyuubi.internal.security.enabled`                       | false                | Whether to enable secure access across all the internal communications.                                              | boolean  | 1.12.0 |
-| `kyuubi.internal.security.token.max.lifetime`            | PT10M                | The max lifetime of the token used for internal secure access.                                                       | duration | 1.12.0 |
-| `kyuubi.internal.security.secret.provider`               | zookeeper            | The class used to manage the internal security secret.                                                               | string   | 1.12.0 |
-| `kyuubi.internal.security.secret.provider.simple.secret` | &lt;undefined&gt;    | The secret key used for internal security access when `kyuubi.internal.security.secret.provider` is set to `simple`. | string   | 1.12.0 |
-| `kyuubi.internal.security.crypto.keyAlgorithm`           | AES                  | The algorithm for generated secret key.                                                                              | string   | 1.12.0 |
-| `kyuubi.internal.security.crypto.keyLength`              | 128                  | The length in bits of the encryption key to generate. Valid values are 128, 192, and 256.                            | int      | 1.12.0 |
-| `kyuubi.internal.security.crypto.cipher`                 | AES/CBC/PKCS5PADDING | The cipher transformation to use for encrypting internal access token.                                               | string   | 1.12.0 |
-| `kyuubi.internal.security.crypto.ivLength`               | 16                   | Initial vector length, in bytes.                                                                                     | int      | 1.12.0 |
+The related configurations can be found at [Internal Configurations](../configuration/settings.md#internal).
 

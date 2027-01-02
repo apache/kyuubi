@@ -44,12 +44,12 @@ To better improve the overall resource utilization of the cluster,
 
 ### Engine TTL
 
-|                 Key                  | Default |                                                               Meaning                                                               |   Type   | Since |
-|--------------------------------------|---------|-------------------------------------------------------------------------------------------------------------------------------------|----------|-------|
-| kyuubi.session.engine.check.interval | `PT5M`  | The check interval for engine timeout                                                                                               | duration | 1.0.0 |
-| kyuubi.session.engine.idle.timeout   | `PT30M` | Engine timeout, the engine will self-terminate when it's not accessed for this duration. 0 or negative means not to self-terminate. | duration | 1.0.0 |
+The following two configurations can be used together to set the TTL of engines:
 
-The above two configurations can be used together to set the TTL of engines.
+- `kyuubi.session.engine.check.interval`
+- `kyuubi.session.engine.idle.timeout`
+
+Their defaults and meanings can be found at [Session Configurations](../configuration/settings.md#session).
 These configurations are user-facing and able to use in JDBC urls.
 Note that, for [connection](engine_share_level.md#connection) share level engines that will be terminated at once when the connection is disconnected, these configurations not necessarily work in this case.
 
