@@ -51,6 +51,7 @@ exclude_patterns = ["requirements.txt", "_build", "Thumbs.db", ".DS_Store"]
 # https://myst-parser.readthedocs.io/en/latest/configuration.html
 
 myst_enable_extensions = [
+    "alert",
     "colon_fence",
     "substitution",
 ]
@@ -58,6 +59,14 @@ myst_heading_anchors = 5
 myst_substitutions = {
     "release": release,
 }
+
+# -- Copy button configuration -----------------------------------------------
+# https://sphinx-copybutton.readthedocs.io/en/latest/use.html
+
+# Copy only the commands from blocks that show a prompt, without the prompt and the output
+copybutton_prompt_text = "$ "
+copybutton_line_continuation_character = "\\"
+copybutton_here_doc_delimiter = "EOF"
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
