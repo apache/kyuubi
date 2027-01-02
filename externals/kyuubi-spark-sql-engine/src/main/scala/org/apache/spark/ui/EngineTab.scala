@@ -111,6 +111,15 @@ case class EngineTab(
 
       if (SPARK_ENGINE_RUNTIME_VERSION >= "4.0") {
         val createRedirectHandlerMethod = DynMethods.builder("createRedirectHandler")
+          // SPARK-59353 (3.5.10, 4.0.5, 4.1.4, 4.2.1, 4.3.0): added csrfToken parameter
+          .impl(
+            JettyUtils.getClass,
+            classOf[String],
+            classOf[String],
+            classOf[jakarta.servlet.http.HttpServletRequest => Unit],
+            classOf[String],
+            classOf[Set[String]],
+            classOf[Option[String]])
           .impl(
             JettyUtils.getClass,
             classOf[String],
@@ -124,17 +133,32 @@ case class EngineTab(
           val killHandler =
             (_: jakarta.servlet.http.HttpServletRequest) => handleKill()
           createRedirectHandlerMethod
-            .invoke("/kyuubi/stop", "/kyuubi", killHandler, "", Set("GET", "POST"))
+            .invoke("/kyuubi/stop", "/kyuubi", killHandler, "", Set("GET", "POST"), None)
         }
 
         attachHandlerMethod.invoke {
           val gracefulKillHandler =
             (_: jakarta.servlet.http.HttpServletRequest) => handleGracefulKill()
           createRedirectHandlerMethod
-            .invoke("/kyuubi/gracefulstop", "/kyuubi", gracefulKillHandler, "", Set("GET", "POST"))
+            .invoke(
+              "/kyuubi/gracefulstop",
+              "/kyuubi",
+              gracefulKillHandler,
+              "",
+              Set("GET", "POST"),
+              None)
         }
       } else {
         val createRedirectHandlerMethod = DynMethods.builder("createRedirectHandler")
+          // SPARK-59353 (3.5.10, 4.0.5, 4.1.4, 4.2.1, 4.3.0): added csrfToken parameter
+          .impl(
+            JettyUtils.getClass,
+            classOf[String],
+            classOf[String],
+            classOf[javax.servlet.http.HttpServletRequest => Unit],
+            classOf[String],
+            classOf[Set[String]],
+            classOf[Option[String]])
           .impl(
             JettyUtils.getClass,
             classOf[String],
@@ -149,14 +173,20 @@ case class EngineTab(
             (_: javax.servlet.http.HttpServletRequest) => handleKill()
 
           createRedirectHandlerMethod
-            .invoke("/kyuubi/stop", "/kyuubi", killHandler, "", Set("GET", "POST"))
+            .invoke("/kyuubi/stop", "/kyuubi", killHandler, "", Set("GET", "POST"), None)
         }
 
         attachHandlerMethod.invoke {
           val gracefulKillHandler =
             (_: javax.servlet.http.HttpServletRequest) => handleGracefulKill()
           createRedirectHandlerMethod
-            .invoke("/kyuubi/gracefulstop", "/kyuubi", gracefulKillHandler, "", Set("GET", "POST"))
+            .invoke(
+              "/kyuubi/gracefulstop",
+              "/kyuubi",
+              gracefulKillHandler,
+              "",
+              Set("GET", "POST"),
+              None)
         }
       }
     } catch {
