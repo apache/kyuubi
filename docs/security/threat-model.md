@@ -149,7 +149,7 @@ expose more access than it needs.
 
 ## System Context
 
-```mermaid
+```text
 flowchart LR
     C[Client or tenant] -->|Thrift binary / Thrift HTTP / REST| K[Kyuubi server]
     K -->|Kerberos / LDAP / JDBC / custom provider| I[Identity provider]
@@ -364,8 +364,10 @@ close a report only because confidence is low.
 | "Kyuubi accepts a connection without a password."                           | Inspect the authentication method and transport. `NONE`, `NOSASL`, and plaintext HTTP are supported modes. Exposure in a shared secure profile can be a vulnerability. An unsafe official default can also be a vulnerability. Do not reject the report only as configuration hardening until the project defines the policy for these modes. |
 | "A user can run arbitrary SQL."                                             | Expected for a SQL gateway unless the SQL escapes the tenant's configured data and engine authorization. Ask which principal the backend sees and whether another tenant's data is reachable.                                                                                                                                                 |
 | "A user can set `hive.server2.proxy.user` to another user."                 | Potentially valid. Verify the real user, source address, Hadoop proxy-user policy, administrator status, and whether Kyuubi's check is bypassed.                                                                                                                                                                                              |
-| "A user can read another user's operation log, result, session, or engine." | `VALID-CANDIDATE` unless an explicit shared-engine or data policy grants the access. This directly tests G3 and usually requires preservation of the original report.                                                                                                                                                                         |
-| "A REST caller can read or manage another user's session or batch."         | Verify the route. Operation endpoints require owner or administrator authorization. Per-handle session routes follow the bearer-token handle model and batch read endpoints follow the operator-facing batch API design; missing owner checks on those session and batch routes are the known feature gap tracked in [#8009](https://github.com/apache/kyuubi/issues/8009), not a new vulnerability. Administrators exposing REST to untrusted users must restrict access. |
+| "A user can read or manage another user's engine or session, query result, or operation log outside the REST patterns below." | `VALID-CANDIDATE` unless an explicit shared-engine or data policy grants the access. This directly tests G3 and usually requires preservation of the original report.                                                                                                                                                                   |
+| "A caller uses another user's session handle on a per-handle REST session route." | Expected current behavior under the handle-as-bearer-token model: operations executed through the route act as the session owner. Because batch IDs are also session handles and are returned by the batch API, closing another user's batch through the generic session route is part of the same known feature gap. Adding ownership enforcement is tracked in [#8009](https://github.com/apache/kyuubi/issues/8009), not a new vulnerability. Verify that the handle was not disclosed by a separate in-scope issue. |
+| "A caller lists other users' batches or reads batch metadata or logs with a batch ID." | Expected current behavior under the operator-facing Livy-compatible batch API design: batch read endpoints are not owner-scoped. Consistent ownership enforcement is tracked in [#8009](https://github.com/apache/kyuubi/issues/8009), not a new vulnerability. Administrators exposing REST API v1 to untrusted users must restrict access to the REST frontend and configure secret redaction. |
+| "A caller reads or cancels another user's operation through an operation endpoint." | `VALID-CANDIDATE`: operation endpoints require owner or administrator authorization. Verify the route and preserve the report.                                                                                                                                                                                                                   |
 | "A Trino client sets `X-Trino-User`."                                       | Treat the header as an identity claim, not authentication. Verify the independent authentication and network boundary of the Trino frontend before accepting the claimed user.                                                                                                                                                                |
 | "A query consumes a lot of resources."                                      | A candidate only when an unauthenticated or low-privilege tenant can bypass a documented limit, crash the service, or starve another tenant. A costly query within the configured resource policy is normally availability governance.                                                                                                        |
 | "The Kubernetes service account can create pods."                           | Compare the action with the role in the official chart. An operator-supplied broad role is configuration hardening. An official default or guide can be a vulnerability if it grants access to unrelated namespaces or secrets.                                                                                                               |
@@ -374,6 +376,7 @@ close a report only because confidence is low.
 | "A vulnerability affects the MySQL frontend."                               | The experimental MySQL frontend is outside this model. Report a MySQL-only finding as a normal bug. Kyuubi removed this frontend in 1.12.0.                                                                                                                                                                                                   |
 | "Metrics expose user or session information."                               | Treat the metrics listener as a separate operational endpoint. Verify bind address, network reachability, labels, and whether the deployment provides authentication or network isolation.                                                                                                                                                    |
 | "A vulnerability exists in Spark, Hadoop, Kubernetes, LDAP, or a database." | Determine whether Kyuubi introduces an unsafe integration, passes attacker-controlled input into the vulnerable path, or distributes the affected component. Otherwise classify it as `DEPENDENCY-OR-PLATFORM`.                                                                                                                               |
+| "A report bundles several unrelated findings."                               | Assess each claim separately. A known-invalid, expected, or duplicate finding does not invalidate the other findings in the same report.                                                                                                                                                                                                      |
 
 ## Existing Controls and Evidence
 
@@ -391,15 +394,16 @@ Verify these controls when they apply to a report:
   `kyuubi-server/.../KyuubiTrinoFrontendService.scala`.
 - The REST service separates the authenticated real user from the session user
   or proxy user. It also verifies proxy access. Authentication does not prove
-  object ownership. Operation endpoints require owner or administrator checks:
-  reading another user's results or logs, or cancelling another user's
-  operation, is a violation of G3 and T08. Per-handle session routes follow the
-  handle-as-bearer-token model, and batch read endpoints follow the
-  operator-facing Livy-compatible batch API design. Consistent per-object
-  ownership enforcement on those session and batch routes is tracked as a
-  known feature gap in [#8009](https://github.com/apache/kyuubi/issues/8009).
-  Administrators exposing REST API v1 to untrusted users must restrict access
-  to the REST frontend and configure `kyuubi.server.redaction.regex`. See
+  object ownership. Operation endpoints must enforce owner or administrator
+  authorization: reading another user's results or logs, or cancelling another
+  user's operation, is a violation of G3 and T08. In current releases,
+  per-handle session routes use the handle-as-bearer-token model and batch read
+  endpoints follow the operator-facing Livy-compatible batch API design.
+  Consistent per-object ownership enforcement on those session and batch routes
+  is tracked as a known feature gap in
+  [#8009](https://github.com/apache/kyuubi/issues/8009). Administrators
+  exposing REST API v1 to untrusted users must restrict access to the REST
+  frontend and configure `kyuubi.server.redaction.regex`. See
   `kyuubi-server/.../KyuubiRestFrontendService.scala` and
   [`docs/client/rest/rest_api.md`](../client/rest/rest_api.md).
 - Thrift session creation applies the same real-user/session-user distinction
@@ -482,9 +486,11 @@ configuration.
   batch route. Per-handle session routes follow the bearer-token handle model
   and batch read endpoints follow the operator-facing batch API design; adding
   consistent ownership enforcement is tracked in
-  [#8009](https://github.com/apache/kyuubi/issues/8009). Until that work ships,
-  administrators must restrict access to the REST frontend and configure
-  secret redaction.
+  [#8009](https://github.com/apache/kyuubi/issues/8009). Because a batch ID is
+  also a session handle and `GET /api/v1/batches` returns batch IDs, the
+  generic session route can close a batch until that enforcement ships. Until
+  that work ships, administrators must restrict access to the REST frontend and
+  configure secret redaction.
 - Kyuubi delegates substantial authorization to Hadoop, Spark, Ranger,
   Kubernetes, YARN, storage, metadata, and identity services. A complete
   assessment requires the deployment profile, not just Kyuubi source code.
@@ -513,8 +519,9 @@ The following items require explicit Kyuubi project policy:
 4. Which engine, connector, UDF, JAR, and batch-resource capabilities are
    trusted deployment inputs, and which must be treated as tenant-controlled?
 5. What are the authentication and ownership rules for the Trino frontend,
-   REST web UI, engine-UI proxy, and metrics listener? REST API v1 ownership
-   enforcement is being designed in
+   REST web UI, engine-UI proxy, and metrics listener? REST API v1 triage
+   policy is settled under Common Report Patterns; implementing consistent
+   per-object ownership enforcement on session and batch routes is tracked in
    [#8009](https://github.com/apache/kyuubi/issues/8009).
 6. What cryptographic and ACL properties are required for internal engine
    tokens and ZooKeeper or etcd service discovery?
