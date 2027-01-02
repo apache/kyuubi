@@ -49,17 +49,25 @@ public abstract class KyuubiBaseResultSet implements SQLResultSet {
   @Override
   public int findColumn(String columnName) throws SQLException {
     int columnIndex = 0;
+    // A full label match wins over a match on the part after the last dot
+    int unqualifiedMatch = -1;
     if (columnName != null) {
       final String lcColumnName = columnName.toLowerCase();
       for (final String normalizedColumnName : normalizedColumnNames) {
         ++columnIndex;
+        if (normalizedColumnName.equals(lcColumnName)) {
+          return columnIndex;
+        }
         final int idx = normalizedColumnName.lastIndexOf('.');
         final String name =
             (idx == -1) ? normalizedColumnName : normalizedColumnName.substring(1 + idx);
-        if (name.equals(lcColumnName) || normalizedColumnName.equals(lcColumnName)) {
-          return columnIndex;
+        if (unqualifiedMatch == -1 && name.equals(lcColumnName)) {
+          unqualifiedMatch = columnIndex;
         }
       }
+    }
+    if (unqualifiedMatch != -1) {
+      return unqualifiedMatch;
     }
     throw new KyuubiSQLException("Could not find " + columnName + " in " + normalizedColumnNames);
   }
